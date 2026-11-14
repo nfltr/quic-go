@@ -1403,6 +1403,9 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	h.blackHole = mtuBlackHole{}
 	h.nothingUnacked()
 	h.newCongestionController(initialMaxDatagramSize)
+	if h.ecnTracker != nil {
+		h.ecnTracker.MigratedPath()
+	}
 	h.qlogRecoveryParametersSet(true)
 	h.setLossDetectionTimer(now)
 }
