@@ -1070,7 +1070,10 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				h.blackHole.Lost(pn, p.Length, pn == last+1 || h.hist.Difference(pn, last) == 1)
 			}
 			h.hist.DeclareLost(pn)
-			if !p.isPathProbePacket && p.IsAckEliciting() {
+			if p.isPathProbePacket {
+				continue
+			}
+			if p.IsAckEliciting() {
 				h.traceLost(pn, p, why, now, distance, lossDelay)
 				// the bytes in flight need to be reduced no matter if the frames in this packet will be retransmitted
 				h.removeFromBytesInFlight(p)
@@ -1081,14 +1084,13 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				if h.congestionEx != nil {
 					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length})
 				}
-				if encLevel == protocol.Encryption1RTT {
-					if !p.IsPathMTUProbePacket {
-						h.unsteadyAt = now
-					}
-					if h.ecnTracker != nil {
-						h.ecnTracker.LostPacket(pn)
-					}
+				if encLevel == protocol.Encryption1RTT && !p.IsPathMTUProbePacket {
+					h.unsteadyAt = now
 				}
+			}
+			// ECN validation fails if all ECN-marked packets are lost, including ACK-only packets.
+			if p.EncryptionLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
+				h.ecnTracker.LostPacket(pn)
 			}
 		}
 	}
