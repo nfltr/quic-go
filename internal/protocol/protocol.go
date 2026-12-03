@@ -120,7 +120,7 @@ const MaxJumboPacketSize = 9000 - 48
 // MaxLargePacketBufferSize is used when using GSO: 44 full-size packets in
 // one sendmsg. Linux caps a GSO send at 64 segments (UDP_MAX_SEGMENTS) and
 // one UDP datagram (65535 bytes less the IPv6 and UDP headers); 20 KiB
-// before (nfltr lane SPEED-IO: a third of the sendmsg calls).
+// before (a third of the sendmsg calls).
 const MaxLargePacketBufferSize = 44 * MaxPacketBufferSize
 
 // MaxGROBufferSize is a receive buffer for one UDP_GRO message: the kernel

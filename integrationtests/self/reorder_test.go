@@ -22,7 +22,7 @@ import (
 // a packet leaving the FIFO is, with probability reorder, held for 1 to
 // maxLate packet times (so up to maxLate later packets overtake it), and
 // is lost with probability loss. That is the Helsinki -> Singapore path
-// lane CROSSCLOUD measured: 29 % of datagrams late, up to 10 places,
+// measured: 29 % of datagrams late, up to 10 places,
 // 0.04-0.06 % lost.
 type reorderRouter struct {
 	simnet.PerfectRouter
@@ -98,7 +98,7 @@ var quiclinkAcks = &quic.AckFrequency{AckElicitingThreshold: 9, ReorderingThresh
 
 // TestBulkUploadOnReorderingPath: one stream's bulk upload over a 300 Mbit/s,
 // 260 ms RTT bottleneck that reorders 30 % of packets by up to 10 places and
-// loses 0.05 % of them, the Helsinki -> Singapore path of lane CROSSCLOUD,
+// loses 0.05 % of them, the Helsinki -> Singapore path,
 // with nfltr's direct-path windows (16 MiB per stream).
 //
 // Reordering costs nothing: the receiver ACKs each out-of-order packet at
@@ -120,7 +120,7 @@ func TestBulkUploadOnReorderingPath(t *testing.T) {
 		{"bbr/reorder", bbr, 0.3, 0, 0.85, nil, 0, 0, 0},
 		{"bbr/loss", bbr, 0, 0.0005, 0.5, nil, 0, 0, 0},
 		{"bbr/reorder+loss", bbr, 0.3, 0.0005, 0.5, nil, 0, 0, 0},
-		// ACK_FREQUENCY (lane SPEED-ACK): reordering within 10 places forces
+		// ACK_FREQUENCY: reordering within 10 places forces
 		// no ACK, so the receiver sends one per 10 packets instead of about
 		// one per 2-3, at the same rate.
 		{"bbr/clean/ackfreq", bbr, 0, 0, 0.85, quiclinkAcks, 0.12, 0, 0},
@@ -131,9 +131,9 @@ func TestBulkUploadOnReorderingPath(t *testing.T) {
 		// threshold off, and it asks again for Reordering Threshold 0, so
 		// the receiver stops acking each deep-late packet at once (one
 		// request at the handshake: 0.3 ACKs per data packet on Helsinki ->
-		// Singapore, lane REORDERWAN).
+		// Singapore).
 		{"bbr/deep-reorder/ackfreq", bbr, 0.3, 0, 0.5, quiclinkAcks, 0.12, 40, 0},
-		// Half the packets late by up to 400 places (lane SPURIOUS: Helsinki
+		// Half the packets late by up to 400 places (Helsinki
 		// -> Singapore at 4 connections, 44-50 % late, 100-300 holes open at
 		// once): more holes than the receiver's 64 ACK ranges. A packet
 		// arriving below the lowest range was dropped from the history at

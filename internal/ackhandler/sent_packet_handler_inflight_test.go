@@ -90,7 +90,7 @@ func (p *inFlightPath) step() bool {
 }
 
 // BenchmarkAckInFlight is the cost of one packet sent and acknowledged
-// with 1k, 10k and 50k packets in flight (lane FORKLEFT: Helsinki ->
+// with 1k, 10k and 50k packets in flight (Helsinki ->
 // Singapore holds ~45k on one connection): it must not grow with the
 // packets in flight.
 func BenchmarkAckInFlight(b *testing.B) {
@@ -111,7 +111,7 @@ func BenchmarkAckInFlight(b *testing.B) {
 
 // An ACK costs the packets it acknowledges or declares lost, not the
 // packets in flight: 50x the packets in flight costs less than 5x per
-// packet (lane FORKLEFT; before: 26x, the walk back to the previous
+// packet (before: 26x, the walk back to the previous
 // packet in Remove and the walks from the oldest hole).
 func TestAckCostIndependentOfInFlight(t *testing.T) {
 	perPacket := func(n int) time.Duration {

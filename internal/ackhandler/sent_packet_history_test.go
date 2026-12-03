@@ -353,7 +353,7 @@ func TestSentPacketHistoryDifference(t *testing.T) {
 
 // PacketsFrom yields exactly the packets held from a packet number on, in
 // order, through random sends, skipped packet numbers, removals and
-// losses, also removing during the walk (the skip pointers, lane FORKLEFT).
+// losses, also removing during the walk (the skip pointers).
 func TestSentPacketHistoryPacketsFromRandomized(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	hist := newSentPacketHistory()

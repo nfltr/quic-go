@@ -8,7 +8,7 @@ const InitialPacketSize = 1280
 // MaxCongestionWindowPackets is the maximum congestion window in packet.
 // 65,536 packets (95 MB at 1452 bytes) carry 2.5 Gbit/s at 300 ms RTT;
 // upstream's 10,000 (14.5 MB) held one connection at 0.35 Gbit/s on a
-// 260 ms path however large the flow-control windows (lane LONGFAT, guard
+// 260 ms path however large the flow-control windows (guard
 // TestBulkUploadOnLongFatPath). The cap only bounds: what is in flight is
 // what the congestion controller and the peer's windows allow, and a
 // sender keeps each packet's frames until it is acknowledged, so its
@@ -51,7 +51,7 @@ const MaxServerUnprocessedPackets = 1024
 // 64 coalesced packets), 256 upstream (no GRO: 32 reads). With 256 a bulk
 // receiver busy for one read dropped the rest of it: a quarter of the
 // packets of one transfer at 0.2 ms RTT, each resent after the loss time
-// threshold, 1.5 instead of 3.4 Gbit/s (nfltr lane SPEEDWAIT). At most
+// threshold, 1.5 instead of 3.4 Gbit/s. At most
 // 4096 packet buffers (about 6 MB) per connection.
 // Guard: TestConnectionQueueHoldsGROReads.
 const MaxConnUnprocessedPackets = 8 * 8 * 64

@@ -687,8 +687,7 @@ func (h *sentPacketHandler) detectAndRemoveAckedPackets(
 	}
 
 	// each range from the lowest, its packets only: the cost is the
-	// packets acknowledged, not the packets in flight (lane FORKLEFT,
-	// guard TestAckCostIndependentOfInFlight)
+	// packets acknowledged, not the packets in flight (guard TestAckCostIndependentOfInFlight)
 	for i := len(ack.AckRanges) - 1; i >= 0; i-- {
 		r := ack.AckRanges[i]
 		for pn, p := range h.hist.PacketsFrom(r.Smallest) {

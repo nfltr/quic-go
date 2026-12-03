@@ -305,8 +305,7 @@ func TestAppDataReceivedPacketTrackerImmediateAck(t *testing.T) {
 	require.NotNil(t, tr.GetAckFrame(now, true))
 }
 
-// More holes open than the history's MaxNumAckRanges ranges (lane SPURIOUS:
-// a path delivering half the packets hundreds of places late): every packet
+// More holes open than the history's MaxNumAckRanges ranges (a path delivering half the packets hundreds of places late): every packet
 // received since the last ACK is in the next ACK, also one below the lowest
 // range the history keeps (it dropped that one at once) or in a low range
 // that only fits if others give way, in at most MaxNumAckRanges valid ranges.

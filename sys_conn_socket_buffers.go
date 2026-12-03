@@ -14,7 +14,7 @@ const SocketBufferWanted = desiredBufferSize
 // for: what a connection may queue in the host (its qdisc) is a few ms at
 // 1 Gbit/s, as Linux's TCP Small Queues keeps it for TCP (the old
 // tcp_limit_output_bytes, 256 KiB), so the host's AQM (fq_codel's CoDel,
-// target 5 ms) does not drop whole GSO batches (lane FORKLEFT).
+// target 5 ms) does not drop whole GSO batches.
 const SocketSendBufferWanted = 256 << 10
 
 // SocketBuffers returns the receive and send buffer sizes the host gave

@@ -18,7 +18,7 @@ func (c *bufferRecordingConn) SetWriteBuffer(n int) error { c.write = n; return 
 // ~5,000 packets (40-55 ms) in the host's qdisc, whose CoDel (fq_codel,
 // target 5 ms) dropped whole 44-packet GSO batches: 0.08-0.14 % of the
 // packets of a 4-connection Helsinki -> Singapore run declared lost and
-// resent; with 512 KiB none (lane FORKLEFT). Transport.SendBufferSize
+// resent; with 512 KiB none. Transport.SendBufferSize
 // still asks more.
 func TestTransportSendBufferDefault(t *testing.T) {
 	for _, tc := range []struct {

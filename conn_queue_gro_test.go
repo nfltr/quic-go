@@ -16,7 +16,7 @@ import (
 // every packet of eight reads with UDP GRO (batchSize messages, each up to
 // 64 coalesced packets, Linux's UDP_GRO_CNT_MAX) instead of dropping them.
 // With 256 a bulk receiver dropped a quarter of its packets at 0.2 ms RTT,
-// each one resent after the time threshold (nfltr lane SPEEDWAIT).
+// each one resent after the time threshold.
 func TestConnectionQueueHoldsGROReads(t *testing.T) {
 	const groReads = 8 * 8 * 64 // reads x messages per read (Linux batchSize) x packets per message
 	require.GreaterOrEqual(t, protocol.MaxConnUnprocessedPackets, groReads)

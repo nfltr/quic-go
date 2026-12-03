@@ -189,7 +189,7 @@ func TestSocketBuffers(t *testing.T) {
 // MaxPacketBufferSize in a buffer of that size, as without GRO, never kept
 // in a 64 KiB buffer: a peer sending such datagrams to a busy connection
 // could otherwise pin MaxConnUnprocessedPackets x 64 KiB (~256 MiB); cut,
-// the queue holds at most 4096 x 1452 bytes (~5.7 MiB) (nfltr lane FORKGRO).
+// the queue holds at most 4096 x 1452 bytes (~5.7 MiB).
 func TestGROCutsOversizedDatagrams(t *testing.T) {
 	require.LessOrEqual(t, protocol.MaxConnUnprocessedPackets*protocol.MaxPacketBufferSize, 6<<20)
 	big := bytes.Repeat([]byte("0123456789"), 900) // 9000 bytes

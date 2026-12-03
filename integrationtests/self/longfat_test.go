@@ -16,7 +16,7 @@ import (
 )
 
 // TestBulkUploadOnLongFatPath: one stream over a clean 1 Gbit/s, 260 ms RTT
-// path (BDP 32.5 MB, Helsinki -> Singapore, lane LONGFAT) with nfltr's
+// path (BDP 32.5 MB, Helsinki -> Singapore) with nfltr's
 // direct-path windows (16 MiB per stream, auto-tuned up to 64 MiB). The
 // congestion window's cap of 10,000 packets (12.8 MB of these 1280-byte
 // packets) held one connection at 0.37 Gbit/s here and 0.35 on the real

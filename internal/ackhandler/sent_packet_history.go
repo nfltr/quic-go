@@ -17,7 +17,7 @@ type sentPacketHistory struct {
 	// shortened as it is followed (path compression), so walking the
 	// packets costs the packets left, not the slots: with ~45k packets
 	// in flight on a long fat path an ACK walked every slot from the
-	// oldest hole (lane FORKLEFT; guard TestAckCostIndependentOfInFlight).
+	// oldest hole (guard TestAckCostIndependentOfInFlight).
 	packets          []*packet
 	skip             []uint32
 	pathProbePackets []packetWithPacketNumber
@@ -194,7 +194,7 @@ func (h *sentPacketHistory) Remove(pn protocol.PacketNumber) error {
 	}
 	h.clear(idx)
 	// h.packets[0] always holds a packet: only the first one leaves nil
-	// slots at the start (lane FORKLEFT: a walk back to the previous
+	// slots at the start (a walk back to the previous
 	// packet cost every slot acknowledged since the oldest hole)
 	if idx == 0 {
 		h.cleanupStart()

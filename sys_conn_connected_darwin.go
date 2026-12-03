@@ -35,8 +35,7 @@ const connectThreshold = 64
 // either socket reaches its connection. A failure to open it leaves the
 // connection on the shared socket; a send on a socket closed meanwhile
 // (reset by a remote address change or the connection's end) goes out on
-// the shared socket. Guard: TestConnectedSend*; the gain:
-// docs/decisions/mac-quic-connected-send-2026-11-13.md in github.com/nfltr/nfltr.
+// the shared socket. Guard: TestConnectedSend*.
 type connectedSend struct {
 	mu     sync.Mutex
 	sock   atomic.Pointer[connectedSock]

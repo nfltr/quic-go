@@ -1057,8 +1057,7 @@ var minAckDelay = protocol.TimerGranularity
 // reorders past it) the request is Reordering Threshold 0: immediate ACKs
 // for reordering would speed no loss detection, and on a path reordering
 // past the threshold they were nearly one per late packet (0.3 ACK
-// packets per data packet on Helsinki -> Singapore, against 0.1; nfltr
-// lane ACKFIX). Model: github.com/nfltr/link spec/AckFrequency.tla
+// packets per data packet on Helsinki -> Singapore, against 0.1). Model: github.com/nfltr/link spec/AckFrequency.tla
 // (AckFrequencyDeep.cfg); guard: TestBulkUploadOnReorderingPath
 // bbr/deep-reorder/ackfreq.
 func (c *Conn) sendAckFrequency() {

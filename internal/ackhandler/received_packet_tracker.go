@@ -91,7 +91,7 @@ func (h *receivedPacketTracker) GetAckFrame() *wire.AckFrame {
 // TestReceivedPacketTrackerReportedOnce). Without it the peer declared
 // such a packet lost by its time threshold and resent it: 1.2-4.6 % of a
 // bulk transfer's packets on a path delivering half of them hundreds of
-// places late (lane SPURIOUS).
+// places late.
 func (h *receivedPacketTracker) appendAckRanges(ack *wire.AckFrame) {
 	hist := h.packetHistory.ranges // ascending
 	orphans := false
@@ -162,8 +162,7 @@ const MaxAckDelay = 25 * time.Millisecond
 // a packet each way, and on hosts without UDP offloads (macOS) a send and a
 // receive syscall: acking every second packet cost about a quarter of
 // quic-go's CPU per MB of a bulk transfer, and acking every reordered
-// packet a third of both ends' CPU on a reordering WAN path (nfltr
-// docs/decisions/send-cpu-per-gib-2026-11-21.md). Model and guard:
+// packet a third of both ends' CPU on a reordering WAN path ). Model and guard:
 // github.com/nfltr/link spec/AckFrequency.tla,
 // TestAckFrequencyPolicyInvariants.
 type ackPolicy struct {
