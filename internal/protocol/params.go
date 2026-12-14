@@ -87,9 +87,10 @@ const MaxNonAckElicitingAcks = 19
 // receive window already lets a peer queue.
 const MaxStreamFrameSorterGaps = MaxCongestionWindowPackets
 
-// MinStreamFrameBufferSize is the minimum data length of a received STREAM frame
-// that we use the buffer for. This protects against a DoS where an attacker would send us
-// very small STREAM frames to consume a lot of memory.
+// MinStreamFrameBufferSize is the minimum data length of a received STREAM frame, or of
+// the remainder of a STREAM frame split for retransmission, that we use a pooled buffer for.
+// This protects against a DoS where an attacker would make us hold many very small
+// STREAM frames to consume a lot of memory.
 const MinStreamFrameBufferSize = 128
 
 // MinCoalescedPacketSize is the minimum size of a coalesced packet that we pack.
