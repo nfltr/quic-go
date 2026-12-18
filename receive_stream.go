@@ -421,6 +421,10 @@ func (s *ReceiveStream) cancelReadImpl(errorCode qerr.StreamErrorCode) (queuedNe
 	}
 	s.cancelledLocally = true
 	if s.errorRead || s.cancelledRemotely {
+		// a Read may still wait for a RESET_STREAM_AT's reliable bytes:
+		// it returns now (the stream completes and leaves the streams
+		// map, so nothing else would wake it)
+		s.signalRead()
 		return false
 	}
 	s.queuedStopSending = true

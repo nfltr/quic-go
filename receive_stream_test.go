@@ -1138,3 +1138,31 @@ func TestReceiveStreamResetStreamAtAfterResetStream(t *testing.T) {
 	require.ErrorIs(t, err, &StreamError{StreamID: 42, ErrorCode: 1337, Remote: true})
 	require.Zero(t, n)
 }
+
+// A Read waiting for the reliable bytes of a RESET_STREAM_AT returns once
+// the application cancels its reading: CancelRead completes the stream,
+// which leaves the streams map, so nothing else would ever wake it (not
+// even the connection's close).
+func TestReceiveStreamCancelReadWakesReadWaitingForReliableBytes(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	mockFC := newTestStreamFlowController(42)
+	mockSender := NewMockStreamSender(mockCtrl)
+	str := newReceiveStream(42, mockSender, mockFC)
+
+	str.handleResetStreamFrame(&wire.ResetStreamFrame{StreamID: 42, ErrorCode: 1337, FinalSize: 10, ReliableSize: 6}, monotime.Now())
+	errChan := make(chan error, 1)
+	go func() {
+		_, err := str.Read(make([]byte, 4))
+		errChan <- err
+	}()
+	time.Sleep(scaleDuration(10 * time.Millisecond)) // the Read waits for the reliable bytes
+	mockSender.EXPECT().onHasStreamControlFrame(protocol.StreamID(42), str).AnyTimes()
+	mockSender.EXPECT().onStreamCompleted(protocol.StreamID(42))
+	str.CancelRead(1234)
+	select {
+	case err := <-errChan:
+		require.Error(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("Read still blocked after CancelRead")
+	}
+}
