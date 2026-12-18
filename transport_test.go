@@ -249,8 +249,8 @@ func TestTransportStatelessResetSending(t *testing.T) {
 		b, err := wire.AppendShortHeader(nil, connID, 1337, 2, protocol.KeyPhaseOne)
 		require.NoError(t, err)
 
-		// no stateless reset sent for packets smaller than MinStatelessResetSize
-		smallPacket := append(b, make([]byte, protocol.MinStatelessResetSize-len(b))...)
+		// no stateless reset sent for packets of the minimum stateless reset size or less
+		smallPacket := append(b, make([]byte, protocol.MinReceivedStatelessResetSize-len(b))...)
 		_, err = clientConn.WriteTo(smallPacket, tr.Conn.LocalAddr())
 		require.NoError(t, err)
 
@@ -267,16 +267,28 @@ func TestTransportStatelessResetSending(t *testing.T) {
 			eventRecorder.Events(qlog.PacketDropped{}),
 		)
 
-		// but a stateless reset is sent for packets larger than MinStatelessResetSize
-		_, err = clientConn.WriteTo(append(b, make([]byte, protocol.MinStatelessResetSize-len(b)+1)...), tr.Conn.LocalAddr())
-		require.NoError(t, err)
-		clientConn.SetReadDeadline(time.Now().Add(time.Second))
-		p := make([]byte, 1024)
-		n, addr, err := clientConn.ReadFrom(p)
-		require.NoError(t, err)
-		require.Equal(t, addr, tr.Conn.LocalAddr())
+		// a stateless reset is sent for larger packets: one byte shorter than a small
+		// packet (RFC 9000 section 10.3), MinStatelessResetSize for a large one
 		srt := newStatelessResetter(tr.StatelessResetKey).GetStatelessResetToken(connID)
-		require.Contains(t, string(p[:n]), string(srt[:]))
+		for _, tc := range []struct{ size, reset int }{
+			{protocol.MinReceivedStatelessResetSize + 1, protocol.MinReceivedStatelessResetSize},
+			{25, 24}, // a keep-alive PING with a 4 byte connection ID
+			{protocol.MinStatelessResetSize, protocol.MinStatelessResetSize - 1},
+			{protocol.MinStatelessResetSize + 1, protocol.MinStatelessResetSize},
+			{1200, protocol.MinStatelessResetSize},
+		} {
+			_, err = clientConn.WriteTo(append(b, make([]byte, tc.size-len(b))...), tr.Conn.LocalAddr())
+			require.NoError(t, err)
+			clientConn.SetReadDeadline(time.Now().Add(time.Second))
+			p := make([]byte, 1500)
+			n, addr, err := clientConn.ReadFrom(p)
+			require.NoError(t, err)
+			require.Equal(t, addr, tr.Conn.LocalAddr())
+			require.Equal(t, tc.reset, n, "reset in response to a %d byte packet", tc.size)
+			require.Equal(t, string(srt[:]), string(p[n-16:n]))
+			require.True(t, wire.IsPotentialQUICPacket(p[0]))
+			require.False(t, wire.IsLongHeaderPacket(p[0]))
+		}
 	})
 }
 

@@ -704,9 +704,10 @@ func (t *Transport) maybeSendStatelessReset(p receivedPacket) (statelessResetQue
 		return false
 	}
 
-	// Don't send a stateless reset in response to very small packets.
-	// This includes packets that could be stateless resets.
-	if len(p.data) <= protocol.MinStatelessResetSize {
+	// A stateless reset is shorter than the packet it answers (sendStatelessReset),
+	// so there is none for a packet of the minimum stateless reset size or less:
+	// two endpoints never answer each other's resets in a loop.
+	if len(p.data) <= protocol.MinReceivedStatelessResetSize {
 		return false
 	}
 
@@ -729,7 +730,10 @@ func (t *Transport) sendStatelessReset(p receivedPacket) {
 	}
 	token := t.statelessResetter.GetStatelessResetToken(connID)
 	t.logger.Debugf("Sending stateless reset to %s (connection ID: %s). Token: %#x", p.remoteAddr, connID, token)
-	data := make([]byte, protocol.MinStatelessResetSize-16, protocol.MinStatelessResetSize)
+	// RFC 9000 section 10.3: a reset in response to a packet of 43 bytes or less is one byte
+	// shorter than that packet, so a small packet (a keep-alive PING) still learns of the reset.
+	size := min(len(p.data)-1, protocol.MinStatelessResetSize)
+	data := make([]byte, size-16, size)
 	rand.Read(data)
 	data[0] = (data[0] & 0x7f) | 0x40
 	data = append(data, token[:]...)
