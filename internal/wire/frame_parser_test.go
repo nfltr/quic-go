@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nfltr/quic-go/integrationtests/tools/israce"
 	"github.com/nfltr/quic-go/internal/protocol"
 	"github.com/nfltr/quic-go/internal/qerr"
 	"github.com/nfltr/quic-go/quicvarint"
@@ -728,6 +729,10 @@ func parseFrames(tb testing.TB, parser *FrameParser, data []byte, frames ...Fram
 }
 
 func TestFrameParserAllocs(t *testing.T) {
+	if israce.Enabled {
+		t.Skip("skipping allocation test with the race detector enabled")
+	}
+
 	t.Run("STREAM", func(t *testing.T) {
 		var frames []Frame
 		for i := range 10 {

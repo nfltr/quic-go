@@ -28,6 +28,7 @@ func testHandshakeRTTRetry(t *testing.T, doRetry bool) {
 	rtts := testHandshakeMeasureHandshake(t,
 		func(net.Addr) bool { return doRetry },
 		getTLSConfig(),
+		getTLSClientConfig(),
 		getQuicConfig(&quic.Config{
 			GetConfigForClient: func(info *quic.ClientInfo) (*quic.Config, error) {
 				addrVerified = info.AddrVerified
@@ -54,13 +55,19 @@ func TestHandshakeRTTHelloRetryRequest(t *testing.T) {
 		helloRetryRequest = info.HelloRetryRequest
 		return nil, nil
 	}
-	rtts := testHandshakeMeasureHandshake(t, nil, tlsConf, getQuicConfig(nil))
+	// Make the client send only an X25519MLKEM768 key share in its first ClientHello,
+	// so that the server (which only accepts P-384) has to send a HelloRetryRequest.
+	// With the default preferences, Go 1.27 also sends a P-384 key share,
+	// and with only classical curves it sends a P-384 key share first.
+	clientTLSConf := getTLSClientConfig()
+	clientTLSConf.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384}
+	rtts := testHandshakeMeasureHandshake(t, nil, tlsConf, clientTLSConf, getQuicConfig(nil))
 	require.True(t, helloRetryRequest)
 	require.GreaterOrEqual(t, rtts, float64(2))
 	require.Less(t, rtts, float64(2.1))
 }
 
-func testHandshakeMeasureHandshake(t *testing.T, verifySourceAddress func(net.Addr) bool, tlsConf *tls.Config, quicConf *quic.Config) float64 {
+func testHandshakeMeasureHandshake(t *testing.T, verifySourceAddress func(net.Addr) bool, tlsConf, clientTLSConf *tls.Config, quicConf *quic.Config) float64 {
 	var rtts float64
 	synctest.Test(t, func(t *testing.T) {
 		const rtt = 100 * time.Millisecond
@@ -86,7 +93,7 @@ func testHandshakeMeasureHandshake(t *testing.T, verifySourceAddress func(net.Ad
 			ctx,
 			clientPacketConn,
 			serverPacketConn.LocalAddr(),
-			getTLSClientConfig(),
+			clientTLSConf,
 			clientConfig,
 		)
 		require.NoError(t, err)

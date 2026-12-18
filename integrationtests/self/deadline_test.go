@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nfltr/quic-go"
@@ -14,15 +15,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func setupDeadlineTest(t *testing.T) (serverStr, clientStr *quic.Stream) {
+func setupDeadlineTest(t *testing.T, clientPacketConn, serverPacketConn net.PacketConn) (serverStr, clientStr *quic.Stream) {
 	t.Helper()
-	server, err := quic.Listen(newUDPConnLocalhost(t), getTLSConfig(), getQuicConfig(nil))
+	server, err := quic.Listen(serverPacketConn, getTLSConfig(), getQuicConfig(nil))
 	require.NoError(t, err)
 	t.Cleanup(func() { server.Close() })
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	conn, err := quic.Dial(ctx, newUDPConnLocalhost(t), server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
+	conn, err := quic.Dial(ctx, clientPacketConn, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.CloseWithError(0, "") })
 	clientStr, err = conn.OpenStream()
@@ -42,7 +43,7 @@ func setupDeadlineTest(t *testing.T) (serverStr, clientStr *quic.Stream) {
 }
 
 func TestReadDeadlineSync(t *testing.T) {
-	serverStr, clientStr := setupDeadlineTest(t)
+	serverStr, clientStr := setupDeadlineTest(t, newUDPConnLocalhost(t), newUDPConnLocalhost(t))
 
 	const timeout = time.Millisecond
 	errChan := make(chan error, 1)
@@ -80,7 +81,7 @@ func TestReadDeadlineSync(t *testing.T) {
 }
 
 func TestReadDeadlineAsync(t *testing.T) {
-	serverStr, clientStr := setupDeadlineTest(t)
+	serverStr, clientStr := setupDeadlineTest(t, newUDPConnLocalhost(t), newUDPConnLocalhost(t))
 
 	const timeout = time.Millisecond
 	errChan := make(chan error, 1)
@@ -131,105 +132,118 @@ func TestReadDeadlineAsync(t *testing.T) {
 	}
 }
 
+// The write deadline tests run on a simulated network inside a synctest bubble:
+// with 1ms deadlines and 50 MB of data, wall-clock timing makes them depend on
+// the speed of the machine (and of the race detector).
+func setupWriteDeadlineTest(t *testing.T) (serverStr, clientStr *quic.Stream) {
+	t.Helper()
+	clientPacketConn, serverPacketConn, closeLink := newSimnetLink(t, 10*time.Millisecond)
+	t.Cleanup(func() { closeLink(t) })
+	return setupDeadlineTest(t, clientPacketConn, serverPacketConn)
+}
+
 func TestWriteDeadlineSync(t *testing.T) {
-	serverStr, clientStr := setupDeadlineTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		serverStr, clientStr := setupWriteDeadlineTest(t)
 
-	const timeout = time.Millisecond
+		const timeout = time.Millisecond
 
-	errChan := make(chan error, 1)
-	go func() {
-		defer close(errChan)
-		data, err := io.ReadAll(serverStr)
-		if err != nil {
-			errChan <- err
+		errChan := make(chan error, 1)
+		go func() {
+			defer close(errChan)
+			data, err := io.ReadAll(serverStr)
+			if err != nil {
+				errChan <- err
+			}
+			if !bytes.Equal(PRDataLong, data) {
+				errChan <- fmt.Errorf("data mismatch")
+			}
+		}()
+
+		var bytesWritten int
+		var timeoutCounter int
+		clientStr.SetWriteDeadline(time.Now().Add(timeout))
+		for bytesWritten < len(PRDataLong) {
+			n, err := clientStr.Write(PRDataLong[bytesWritten:])
+			if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
+				timeoutCounter++
+				clientStr.SetWriteDeadline(time.Now().Add(timeout))
+			} else {
+				require.NoError(t, err)
+			}
+			bytesWritten += n
 		}
-		if !bytes.Equal(PRDataLong, data) {
-			errChan <- fmt.Errorf("data mismatch")
-		}
-	}()
+		clientStr.Close()
 
-	var bytesWritten int
-	var timeoutCounter int
-	clientStr.SetWriteDeadline(time.Now().Add(timeout))
-	for bytesWritten < len(PRDataLong) {
-		n, err := clientStr.Write(PRDataLong[bytesWritten:])
-		if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
-			timeoutCounter++
-			clientStr.SetWriteDeadline(time.Now().Add(timeout))
-		} else {
-			require.NoError(t, err)
-		}
-		bytesWritten += n
-	}
-	clientStr.Close()
-
-	// make sure the test actually worked and Write actually ran into the deadline a few times
-	t.Logf("ran into deadline %d times", timeoutCounter)
-	require.GreaterOrEqual(t, timeoutCounter, 10)
-	select {
-	case err := <-errChan:
-		require.NoError(t, err)
-	case <-time.After(time.Second):
-		t.Fatal("timeout")
-	}
+		// make sure the test actually worked and Write actually ran into the deadline a few times
+		t.Logf("ran into deadline %d times", timeoutCounter)
+		require.GreaterOrEqual(t, timeoutCounter, 10)
+		require.NoError(t, <-errChan)
+	})
 }
 
 func TestWriteDeadlineAsync(t *testing.T) {
-	serverStr, clientStr := setupDeadlineTest(t)
+	synctest.Test(t, func(t *testing.T) {
+		serverStr, clientStr := setupWriteDeadlineTest(t)
 
-	const timeout = time.Millisecond
+		const timeout = time.Millisecond
 
-	errChan := make(chan error, 1)
-	go func() {
-		defer close(errChan)
-		data, err := io.ReadAll(serverStr)
-		if err != nil {
-			errChan <- err
-		}
-		if !bytes.Equal(PRDataLong, data) {
-			errChan <- fmt.Errorf("data mismatch")
-		}
-	}()
-
-	clientStr.SetWriteDeadline(time.Now().Add(timeout))
-	readDone := make(chan struct{})
-	deadlineDone := make(chan struct{})
-	go func() {
-		defer close(deadlineDone)
-		for {
-			select {
-			case <-readDone:
-				return
-			default:
-				time.Sleep(timeout)
+		errChan := make(chan error, 1)
+		go func() {
+			defer close(errChan)
+			data, err := io.ReadAll(serverStr)
+			if err != nil {
+				errChan <- err
 			}
-			clientStr.SetWriteDeadline(time.Now().Add(timeout))
+			if !bytes.Equal(PRDataLong, data) {
+				errChan <- fmt.Errorf("data mismatch")
+			}
+		}()
+
+		readDone := make(chan struct{})
+		deadlineDone := make(chan struct{})
+		// deadlineSet is notified every time the deadline was moved into the future
+		deadlineSet := make(chan struct{}, 1)
+		go func() {
+			defer close(deadlineDone)
+			for {
+				select {
+				case <-readDone:
+					return
+				default:
+					time.Sleep(timeout)
+				}
+				clientStr.SetWriteDeadline(time.Now().Add(timeout))
+				select {
+				case deadlineSet <- struct{}{}:
+				default:
+				}
+			}
+		}()
+
+		var bytesWritten int
+		var timeoutCounter int
+		clientStr.SetWriteDeadline(time.Now().Add(timeout))
+		for bytesWritten < len(PRDataLong) {
+			n, err := clientStr.Write(PRDataLong[bytesWritten:])
+			if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
+				timeoutCounter++
+				// Wait for the deadline to be extended instead of busy-looping
+				// on Write calls that fail immediately.
+				<-deadlineSet
+			} else {
+				require.NoError(t, err)
+			}
+			bytesWritten += n
 		}
-	}()
+		clientStr.Close()
 
-	var bytesWritten int
-	var timeoutCounter int
-	clientStr.SetWriteDeadline(time.Now().Add(timeout))
-	for bytesWritten < len(PRDataLong) {
-		n, err := clientStr.Write(PRDataLong[bytesWritten:])
-		if nerr, ok := err.(net.Error); ok && nerr.Timeout() {
-			timeoutCounter++
-		} else {
-			require.NoError(t, err)
-		}
-		bytesWritten += n
-	}
-	clientStr.Close()
+		close(readDone)
+		<-deadlineDone
 
-	close(readDone)
-
-	// make sure the test actually worked and Write actually ran into the deadline a few times
-	t.Logf("ran into deadline %d times", timeoutCounter)
-	require.GreaterOrEqual(t, timeoutCounter, 10)
-	select {
-	case err := <-errChan:
-		require.NoError(t, err)
-	case <-time.After(time.Second):
-		t.Fatal("timeout")
-	}
+		// make sure the test actually worked and Write actually ran into the deadline a few times
+		t.Logf("ran into deadline %d times", timeoutCounter)
+		require.GreaterOrEqual(t, timeoutCounter, 10)
+		require.NoError(t, <-errChan)
+	})
 }

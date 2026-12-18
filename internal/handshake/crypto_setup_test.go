@@ -229,6 +229,11 @@ func TestHandshake(t *testing.T) {
 
 func TestHelloRetryRequest(t *testing.T) {
 	clientConf, serverConf := getTLSConfigs()
+	// Make the client send only an X25519MLKEM768 key share in its first ClientHello,
+	// so that the server (which only accepts P-384) has to send a HelloRetryRequest.
+	// With the default preferences, Go 1.27 also sends a P-384 key share,
+	// and with only classical curves it sends a P-384 key share first.
+	clientConf.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768, tls.CurveP384}
 	serverConf.CurvePreferences = []tls.CurveID{tls.CurveP384}
 	var helloRetryRequest bool
 	serverConf.GetCertificate = func(info *tls.ClientHelloInfo) (*tls.Certificate, error) {

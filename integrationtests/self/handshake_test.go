@@ -413,10 +413,9 @@ func testHandshakeCloseListener(t *testing.T, createListener func(*tls.Config) *
 			isFirst := sawFirst.CompareAndSwap(false, true)
 			if isFirst {
 			} else {
-				// Sleep for a bit.
-				// This allows the server to close the connection before the handshake completes.
+				// From now on, the second client's packets are dropped, so the server
+				// can't complete the handshake before the listener is closed.
 				close(connQueued)
-				time.Sleep(scaleDuration(10 * time.Millisecond))
 			}
 			return getTLSConfig(), nil
 		},
@@ -437,14 +436,15 @@ func testHandshakeCloseListener(t *testing.T, createListener func(*tls.Config) *
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := quic.Dial(ctx, newUDPConnLocalhost(t), ln.Addr(), getTLSClientConfig(), getQuicConfig(nil))
+		clientConn := &dropWritesConn{PacketConn: newUDPConnLocalhost(t), drop: connQueued}
+		_, err := quic.Dial(ctx, clientConn, ln.Addr(), getTLSClientConfig(), getQuicConfig(nil))
 		errChan <- err
 	}()
 
 	select {
 	case <-connQueued:
-	case <-time.After(scaleDuration(10 * time.Millisecond)):
-		t.Fatal("timeout waiting for connection queued")
+	case err := <-errChan:
+		t.Fatalf("dial returned before the server received the ClientHello: %v", err)
 	}
 
 	require.NoError(t, ln.Close())
@@ -463,6 +463,21 @@ func testHandshakeCloseListener(t *testing.T, createListener func(*tls.Config) *
 	case <-conn.Context().Done():
 		t.Fatal("connection was closed")
 	case <-time.After(scaleDuration(10 * time.Millisecond)):
+	}
+}
+
+// dropWritesConn drops all packets written after the drop channel is closed.
+type dropWritesConn struct {
+	net.PacketConn
+	drop <-chan struct{}
+}
+
+func (c *dropWritesConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	select {
+	case <-c.drop:
+		return len(b), nil
+	default:
+		return c.PacketConn.WriteTo(b, addr)
 	}
 }
 

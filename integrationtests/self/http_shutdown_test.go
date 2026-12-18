@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nfltr/quic-go"
@@ -193,60 +194,79 @@ func TestGracefulShutdownIdleConnection(t *testing.T) {
 }
 
 func TestGracefulShutdownLongLivedRequest(t *testing.T) {
-	delay := scaleDuration(25 * time.Millisecond)
-	errChan := make(chan error, 1)
-	requestChan := make(chan time.Duration, 1)
+	// This test measures durations, so it runs on a simulated network inside a
+	// synctest bubble to make it independent of the speed of the machine.
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 25 * time.Millisecond
+		errChan := make(chan error, 1)
+		requestChan := make(chan time.Duration, 1)
 
-	var server *http3.Server
-	mux := http.NewServeMux()
-	port := startHTTPServer(t, mux, func(s *http3.Server) { server = s })
-	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
+		clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
+		defer closeFn(t)
 
-		// The request simulated here takes longer than the server's graceful shutdown period.
-		// We expect it to be terminated once the server shuts down.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), delay)
-			defer cancel()
-			errChan <- server.Shutdown(ctx)
-		}()
-
-		// measure how long it takes until the request errors
-		for t := range time.NewTicker(delay / 10).C {
-			if _, err := w.Write([]byte(t.String())); err != nil {
-				requestChan <- time.Since(start)
-				return
-			}
+		mux := http.NewServeMux()
+		server := &http3.Server{
+			Handler:    mux,
+			TLSConfig:  getTLSConfig(),
+			QUICConfig: getQuicConfig(nil),
 		}
-	})
+		mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
 
-	start := time.Now()
-	resp, err := newHTTP3Client(t).Get(fmt.Sprintf("https://localhost:%d/shutdown", port))
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	_, err = io.Copy(io.Discard, resp.Body)
-	var h3Err *http3.Error
-	require.ErrorAs(t, err, &h3Err)
-	require.Equal(t, http3.ErrCodeNoError, h3Err.ErrorCode)
-	took := time.Since(start)
-	require.InDelta(t, delay.Seconds(), took.Seconds(), (delay / 2).Seconds())
+			// The request simulated here takes longer than the server's graceful shutdown period.
+			// We expect it to be terminated once the server shuts down.
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), delay)
+				defer cancel()
+				errChan <- server.Shutdown(ctx)
+			}()
 
-	// make sure that shutdown returned due to context deadline
-	select {
-	case err := <-errChan:
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-	case <-time.After(time.Second):
-		t.Fatal("shutdown did not return due to context deadline")
-	}
+			// measure how long it takes until the request errors
+			ticker := time.NewTicker(delay / 10)
+			defer ticker.Stop()
+			for t := range ticker.C {
+				if _, err := w.Write([]byte(t.String())); err != nil {
+					requestChan <- time.Since(start)
+					return
+				}
+			}
+		})
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			server.Serve(serverPacketConn)
+		}()
+		defer func() { <-serveDone }()
+		defer server.Close()
 
-	select {
-	case requestDuration := <-requestChan:
+		tr := &http3.Transport{
+			TLSClientConfig: getTLSClientConfig(),
+			QUICConfig:      getQuicConfig(nil),
+			Dial: func(ctx context.Context, _ string, tlsConf *tls.Config, conf *quic.Config) (*quic.Conn, error) {
+				return quic.DialEarly(ctx, clientPacketConn, serverPacketConn.LocalAddr(), tlsConf, conf)
+			},
+		}
+		defer tr.Close()
+
+		resp, err := (&http.Client{Transport: tr}).Get("https://localhost/shutdown")
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		// the handler starts the shutdown right after sending the response header
+		start := time.Now()
+		_, err = io.Copy(io.Discard, resp.Body)
+		var h3Err *http3.Error
+		require.ErrorAs(t, err, &h3Err)
+		require.Equal(t, http3.ErrCodeNoError, h3Err.ErrorCode)
+		took := time.Since(start)
+		require.InDelta(t, delay.Seconds(), took.Seconds(), (delay / 2).Seconds())
+
+		// make sure that shutdown returned due to context deadline
+		require.ErrorIs(t, <-errChan, context.DeadlineExceeded)
+		requestDuration := <-requestChan
 		require.InDelta(t, delay.Seconds(), requestDuration.Seconds(), (delay / 2).Seconds())
-	case <-time.After(time.Second):
-		t.Fatal("did not receive request duration")
-	}
+	})
 }
 
 func TestGracefulShutdownPendingStreams(t *testing.T) {
@@ -384,7 +404,9 @@ func testHTTP3ListenerClosing(t *testing.T, graceful, useApplicationListener boo
 		w.WriteHeader(http.StatusOK)
 	})
 	handlerChan := make(chan struct{})
+	longReqReceived := make(chan struct{})
 	mux.HandleFunc("/long", func(w http.ResponseWriter, r *http.Request) {
+		close(longReqReceived)
 		<-handlerChan
 		w.WriteHeader(http.StatusOK)
 	})
@@ -438,7 +460,13 @@ func testHTTP3ListenerClosing(t *testing.T, graceful, useApplicationListener boo
 			defer cancel()
 			longReqChan <- dial(t, ctx, u)
 		}()
-		time.Sleep(scaleDuration(10 * time.Millisecond))
+		// Only shut down once the server is handling the long request.
+		// Otherwise, there's no active request to wait for.
+		select {
+		case <-longReqReceived:
+		case err := <-longReqChan:
+			t.Fatalf("long request terminated early: %v", err)
+		}
 
 		go func() { shutdownChan <- server.Shutdown(context.Background()) }()
 	} else {
