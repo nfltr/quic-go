@@ -116,10 +116,10 @@ func jitterRun(t *testing.T, seed uint64, rtt, jitter time.Duration, loss, rate 
 // TestBulkUploadOnJitteryPath: a wireless path can answer in 3 ms at best and,
 // while its radio is shared or dozes, mostly far later. BBR sizes its window
 // by the shortest round trip, so such a path's rate is the window's, not the
-// link's, unless the window also allows for the ACKs that come late and
-// together, from the start: without that allowance STARTUP takes the first
-// flat rounds for the link's rate and stays there (4 to 6 MB/s of 40, on a
-// link of 80 as well). The mean of eight seeds: one run varies twofold.
+// link's, unless the window goes by the usual round trip: without that
+// STARTUP takes the first flat rounds for the link's rate and stays there (4
+// to 6 MB/s of 40, on a link of 80 as well). The mean of eight seeds: one run
+// varies twofold.
 func TestBulkUploadOnJitteryPath(t *testing.T) {
 	const seeds = 8
 	for _, tc := range []struct {

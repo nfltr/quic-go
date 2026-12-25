@@ -33,10 +33,14 @@ const (
 	// Constants based on TCP defaults.
 	// The minimum CWND to ensure delayed acks don't reduce bandwidth measurements.
 	// Does not inflate the pacing rate.
-	// The gain used for the STARTUP, equal to 2/ln(2).
-	defaultHighGain = 2.885
-	// The newly derived CWND gain for STARTUP, 2.
-	derivedHighCWNDGain = 2.0
+	// The gain used for the STARTUP. QUICHE's 2/ln(2) lets the first of the
+	// connections on a bottleneck take its queue (see the package doc).
+	defaultHighGain = 2.25
+	// The CWND gain for STARTUP (QUICHE: 2).
+	derivedHighCWNDGain = 1.75
+	// DRAIN ends after this many rounds at the latest, as in
+	// draft-ietf-ccwg-bbr-05, section 5.3.2.
+	maxDrainRounds = 3
 )
 
 // The cycle of gains used during the PROBE_BW stage.
@@ -259,6 +263,9 @@ type bbrSender struct {
 	exitProbeRttAt monotime.Time
 	// Indicates whether a round-trip has passed since PROBE_RTT became active.
 	probeRttRoundPassed bool
+
+	// The round DRAIN began in.
+	drainStartRound roundTripCount
 
 	// The mean round trip while this connection had no queue of its own: its
 	// first window, then each PROBE_RTT. The path's jitter without the queue.
@@ -813,6 +820,7 @@ func (b *bbrSender) maybeAppLimited(bytesInFlight protocol.ByteCount) {
 func (b *bbrSender) maybeExitStartupOrDrain(now monotime.Time) {
 	if b.mode == bbrModeStartup && b.isAtFullBandwidth {
 		b.mode = bbrModeDrain
+		b.drainStartRound = b.roundTripCount
 		// b.maybeTraceStateChange(logging.CongestionStateDrain)
 		b.pacingGain = b.drainGain
 		b.congestionWindowGain = b.highCwndGain
@@ -821,7 +829,9 @@ func (b *bbrSender) maybeExitStartupOrDrain(now monotime.Time) {
 			b.debugPrint("Phase: DRAIN")
 		}
 	}
-	if b.mode == bbrModeDrain && b.bytesInFlight <= b.getTargetCongestionWindow(1) {
+	// On a queue that other connections keep full, the bytes in flight do not
+	// fall to this one's share.
+	if b.mode == bbrModeDrain && (b.bytesInFlight <= b.getTargetCongestionWindow(1) || b.roundTripCount > b.drainStartRound+maxDrainRounds) {
 		b.enterProbeBandwidthMode(now)
 	}
 }
@@ -1084,12 +1094,10 @@ func formatSpeed(bw Bandwidth) string {
 // cut for a loss, so there is nothing to undo.
 func (b *bbrSender) OnSpuriousLoss(protocol.PacketNumber) {}
 
-// New is a BBR sender (the standard profile, its window allowing for ACK
-// aggregation from STARTUP on: see the package doc) reading the
-// connection's RTT stats.
+// New is a BBR sender (the standard profile, see the package doc) reading
+// the connection's RTT stats.
 func New(rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithmEx {
 	b := NewBbrSender(DefaultClock{}, initialMaxDatagramSize, ProfileStandard)
-	b.enableAckAggregationDuringStartup = true
 	b.SetRTTStatsProvider(rttStats)
 	return b
 }

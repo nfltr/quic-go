@@ -9,14 +9,13 @@
 //     to drop obsolete sampler state (Hysteria estimated it as the largest
 //     acked - 2, which drops the samples of packets a reordering path acks late);
 //   - only ack-eliciting packets are paced (as the cubic sender);
-//   - New picks the standard profile and adds the ACK aggregation seen to the
-//     window from STARTUP on (QUICHE's enable_ack_aggregation_during_startup),
-//     not only after it. The conservative profile it replaces kept a path of
-//     3 ms at best and mostly 10 times that (as Wi-Fi can be) at an eighth of
-//     its rate (simulated: TestBulkUploadOnJitteryPath). On a bottleneck with a queue of
-//     50 ms or more neither drops a packet; with one far below the path's
-//     bandwidth-delay product this one drops 6 % where that dropped 4.6 %,
-//     at the same rate;
+//   - New picks the standard profile, with the conservative one's gains in
+//     STARTUP (2.25 and 1.75 for 2.885 and 2), and DRAIN ends after three
+//     rounds at the latest. Several connections on one deep queue: a steeper
+//     STARTUP gave the first of them the queue, and one that waits in DRAIN
+//     for its bytes in flight to fall to its share waits for the others'
+//     queue, at a third of its rate, while its bandwidth estimate runs out
+//     (TestSharesOfOneQueueKeepMoving);
 //   - the window is sized by the mean round trip of the connection's quiet
 //     times (its first window, then each PROBE_RTT) where that is longer than
 //     the shortest one. The shortest is one sample, and where the round trip
