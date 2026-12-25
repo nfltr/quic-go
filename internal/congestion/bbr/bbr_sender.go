@@ -1062,10 +1062,12 @@ func formatSpeed(bw Bandwidth) string {
 // cut for a loss, so there is nothing to undo.
 func (b *bbrSender) OnSpuriousLoss(protocol.PacketNumber) {}
 
-// New is a BBR sender (conservative profile, see the package doc) reading
-// the connection's RTT stats.
+// New is a BBR sender (the standard profile, its window allowing for ACK
+// aggregation from STARTUP on: see the package doc) reading the
+// connection's RTT stats.
 func New(rttStats *utils.RTTStats, initialMaxDatagramSize protocol.ByteCount) congestion.SendAlgorithmEx {
-	b := NewBbrSender(DefaultClock{}, initialMaxDatagramSize, ProfileConservative)
+	b := NewBbrSender(DefaultClock{}, initialMaxDatagramSize, ProfileStandard)
+	b.enableAckAggregationDuringStartup = true
 	b.SetRTTStatsProvider(rttStats)
 	return b
 }

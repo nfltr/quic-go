@@ -9,9 +9,14 @@
 //     to drop obsolete sampler state (Hysteria estimated it as the largest
 //     acked - 2, which drops the samples of packets a reordering path acks late);
 //   - only ack-eliciting packets are paced (as the cubic sender);
-//   - New picks the conservative profile (overshoot detection, drain to
-//     target, overestimate avoidance): no queue drops on a deep tail-drop
-//     bottleneck where the standard profile lost 1-2 %.
+//   - New picks the standard profile and adds the ACK aggregation seen to the
+//     window from STARTUP on (QUICHE's enable_ack_aggregation_during_startup),
+//     not only after it. The conservative profile it replaces kept a path of
+//     3 ms at best and mostly 10 times that (as Wi-Fi can be) at an eighth of
+//     its rate (simulated: TestBulkUploadOnJitteryPath). On a bottleneck with a queue of
+//     50 ms or more neither drops a packet; with one far below the path's
+//     bandwidth-delay product this one drops 6 % where that dropped 4.6 %,
+//     at the same rate.
 //
 // Select it with quic.Config.CongestionControl = quic.CongestionControlBBR.
 package bbr
