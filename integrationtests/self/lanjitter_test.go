@@ -136,3 +136,17 @@ func TestBulkUploadOnJitteryPath(t *testing.T) {
 		})
 	}
 }
+
+// TestBulkUploadOnJitteryPathNeverStalls: the shortest round trip of such a
+// path is one lucky sample, drawn again every ten seconds. The window must
+// not depend on the draw: with a shortest one below half the usual round trip
+// the window kept the rate down, the rate the bandwidth estimate, and that
+// the window, to a third of the link until the next draw. The slowest seed.
+func TestBulkUploadOnJitteryPathNeverStalls(t *testing.T) {
+	slowest := 50.0
+	for seed := range uint64(4) {
+		slowest = min(slowest, jitterRun(t, seed+1, 3*time.Millisecond, 27*time.Millisecond, 0, 50e6, 11<<20, 600<<20))
+	}
+	t.Logf("%.1f MB/s of 50", slowest)
+	require.Greater(t, slowest, 40.0, "MB/s, the slowest seed")
+}

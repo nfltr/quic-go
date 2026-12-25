@@ -16,7 +16,14 @@
 //     its rate (simulated: TestBulkUploadOnJitteryPath). On a bottleneck with a queue of
 //     50 ms or more neither drops a packet; with one far below the path's
 //     bandwidth-delay product this one drops 6 % where that dropped 4.6 %,
-//     at the same rate.
+//     at the same rate;
+//   - the window is sized by the mean round trip of the connection's quiet
+//     times (its first window, then each PROBE_RTT) where that is longer than
+//     the shortest one. The shortest is one sample, and where the round trip
+//     jitters a low one cut the rate to a third until the next PROBE_RTT
+//     (TestBulkUploadOnJitteryPathNeverStalls). The smoothed round trip would
+//     not do: it holds the queue, and connections sharing a deep one would
+//     feed it. Pacing, STARTUP's end and PROBE_BW's drain keep the shortest.
 //
 // Select it with quic.Config.CongestionControl = quic.CongestionControlBBR.
 package bbr

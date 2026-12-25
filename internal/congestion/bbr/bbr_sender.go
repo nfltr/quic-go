@@ -260,6 +260,12 @@ type bbrSender struct {
 	// Indicates whether a round-trip has passed since PROBE_RTT became active.
 	probeRttRoundPassed bool
 
+	// The mean round trip while this connection had no queue of its own: its
+	// first window, then each PROBE_RTT. The path's jitter without the queue.
+	quietRtt     time.Duration
+	quietRttSum  time.Duration
+	quietSamples int64
+
 	// Indicates whether the most recent bandwidth sample was marked as
 	// app-limited.
 	lastSampleIsAppLimited bool
@@ -849,10 +855,14 @@ func (b *bbrSender) maybeEnterOrExitProbeRtt(now monotime.Time, isRoundStart, mi
 			if b.bytesInFlight < b.probeRttCongestionWindow()+protocol.MaxPacketBufferSize {
 				b.exitProbeRttAt = now.Add(probeRttTime)
 				b.probeRttRoundPassed = false
+				b.quietRttSum, b.quietSamples = 0, 0
 			}
 		} else {
 			if isRoundStart {
 				b.probeRttRoundPassed = true
+			}
+			if b.probeRttRoundPassed {
+				b.sampleQuietRtt()
 			}
 			if now.Sub(b.exitProbeRttAt) >= 0 && b.probeRttRoundPassed {
 				b.minRttTimestamp = now
@@ -869,6 +879,12 @@ func (b *bbrSender) maybeEnterOrExitProbeRtt(now monotime.Time, isRoundStart, mi
 	}
 
 	b.exitingQuiescence = false
+}
+
+func (b *bbrSender) sampleQuietRtt() {
+	b.quietRttSum += b.rttStats.LatestRTT()
+	b.quietSamples++
+	b.quietRtt = b.quietRttSum / time.Duration(b.quietSamples)
 }
 
 // Determines whether BBR needs to enter, exit or advance state of the
@@ -954,7 +970,13 @@ func (b *bbrSender) calculateCongestionWindow(bytesAcked, excessAcked protocol.B
 		return
 	}
 
-	targetWindow := b.getTargetCongestionWindow(b.congestionWindowGain)
+	if b.sampler.TotalBytesAcked() < b.initialCongestionWindow {
+		b.sampleQuietRtt()
+	}
+	// Where the round trip jitters, the shortest one is a fraction of the
+	// usual one, and a window sized by it alone bounds the rate.
+	targetWindow := max(b.getTargetCongestionWindow(b.congestionWindowGain),
+		protocol.ByteCount(b.congestionWindowGain*float64(bdpFromRttAndBandwidth(b.quietRtt, b.bandwidthEstimate()))))
 	if b.isAtFullBandwidth {
 		// Add the max recently measured ack aggregation to CWND.
 		targetWindow += b.sampler.MaxAckHeight()
