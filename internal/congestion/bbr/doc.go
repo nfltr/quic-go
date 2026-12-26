@@ -9,6 +9,15 @@
 //     to drop obsolete sampler state (Hysteria estimated it as the largest
 //     acked - 2, which drops the samples of packets a reordering path acks late);
 //   - only ack-eliciting packets are paced (as the cubic sender);
+//   - STARTUP ends after three rounds without bandwidth growth whatever held
+//     the sender, but starts again when it ended unproven (the application or
+//     the peer's flow control held the sender in one of those rounds, or
+//     losses ended it sooner) and the bandwidth then grows by a quarter with
+//     no queue standing.
+//     Hysteria's end was final, at the rate of an application that had little
+//     to send at first, and its app-limited guess (less than one
+//     bandwidth-delay product in flight at an ACK) kept a sender just under
+//     that in STARTUP for good;
 //   - New picks the standard profile, with the conservative one's gains in
 //     STARTUP (2.25 and 1.75 for 2.885 and 2), and DRAIN ends after three
 //     rounds at the latest. Several connections on one deep queue: a steeper

@@ -253,6 +253,25 @@ type bbrSender struct {
 	roundsWithoutBandwidthGain int64
 	// The bandwidth compared to which the increase is measured.
 	bandwidthAtLastRound Bandwidth
+	// For how long the congestion window held the sender in the current
+	// round: from each packet that filled it to the next ACK or loss that
+	// made room in it. See checkIfFullBandwidthReached.
+	windowHeld      bool
+	windowHeldSince monotime.Time
+	windowHeldTime  time.Duration
+	roundStarted    bool
+	roundStart      monotime.Time
+	// Whether a round without growth, since the last one with it, was one in
+	// which the window mostly had room: STARTUP then ends unproven.
+	// unprovenBandwidth is the estimate it ended with, and it starts again
+	// once the bandwidth grows past that (0: the path's bandwidth is proven,
+	// or STARTUP has not ended).
+	roomInFlatRound   bool
+	unprovenBandwidth Bandwidth
+	// The rounds without growth whose sample was app-limited.
+	appLimitedFlatRounds int
+	// The shortest round trip measured in the current round (0 in the first).
+	roundMinRtt time.Duration
 
 	// Set to true upon exiting quiescence.
 	exitingQuiescence bool
@@ -460,6 +479,14 @@ func (b *bbrSender) OnPacketSent(
 	if bytesInFlight == 0 {
 		b.exitingQuiescence = true
 	}
+	if !b.roundStarted {
+		b.roundStarted = true
+		b.roundStart = sentTime
+	}
+	if !b.windowHeld && bytesInFlight >= b.GetCongestionWindow() {
+		b.windowHeld = true
+		b.windowHeldSince = sentTime
+	}
 
 	b.sampler.OnPacketSent(sentTime, packetNumber, bytes, bytesInFlight, isRetransmittable)
 }
@@ -599,9 +626,15 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight protocol.ByteCount, eventT
 		b.updateGainCyclePhase(eventTime, priorInFlight, len(lostPackets) != 0)
 	}
 
+	b.roundMinRtt = min(b.roundMinRtt, sample.sampleRtt)
+	if isRoundStart {
+		b.maybeRestartStartup()
+		b.roundMinRtt = infRTT
+	}
+
 	// Handle logic specific to STARTUP and DRAIN modes.
 	if isRoundStart && !b.isAtFullBandwidth {
-		b.checkIfFullBandwidthReached(&lastPacketSendState)
+		b.checkIfFullBandwidthReached(&lastPacketSendState, eventTime)
 	}
 
 	b.maybeExitStartupOrDrain(eventTime)
@@ -623,9 +656,16 @@ func (b *bbrSender) OnCongestionEventEx(priorInFlight protocol.ByteCount, eventT
 	// which drops the samples of packets a reordering path acks later.)
 	b.sampler.RemoveObsoletePackets(leastUnacked)
 
+	if b.windowHeld && b.bytesInFlight < b.GetCongestionWindow() {
+		b.windowHeld = false
+		b.windowHeldTime += eventTime.Sub(b.windowHeldSince)
+	}
 	if isRoundStart {
 		b.numLossEventsInRound = 0
 		b.bytesLostInRound = 0
+		b.windowHeldTime = 0
+		b.windowHeldSince = eventTime
+		b.roundStart = eventTime
 	}
 }
 
@@ -783,8 +823,26 @@ func (b *bbrSender) updateGainCyclePhase(now monotime.Time, priorInFlight protoc
 
 // Tracks for how many round-trips the bandwidth has not increased
 // significantly.
-func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeState) {
-	if b.lastSampleIsAppLimited {
+//
+// STARTUP ends after numStartupRtts of them, whatever held the sender. In
+// STARTUP the pacing gain is above the window's gain, so a sender with
+// enough to send sits at its window; a round in which the window mostly had
+// room was held by the application, or by the peer's flow control. Whether
+// the path is full as well cannot be told from such a round: a peer's window
+// of a little more than one bandwidth-delay product and an application that
+// sends about one a round trip look alike here. So it does count, or the
+// first of them would stay in STARTUP for good, but the end it leads to is
+// unproven (maybeRestartStartup). An end that the losses of a round brought,
+// before numStartupRtts rounds, is unproven too: on a path that loses packets
+// at random it came at a tenth of the path's rate.
+//
+// A sender just under one product in flight is app-limited in every sample.
+// Its rounds count once they fill the bandwidth filter, and only for one
+// that has more than the initial window in flight: a connection that
+// exchanges small messages keeps STARTUP, and its window, for the bulk that
+// may follow.
+func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeState, now monotime.Time) {
+	if b.lastSampleIsAppLimited && b.getTargetCongestionWindow(1) < b.initialCongestionWindow {
 		return
 	}
 
@@ -792,6 +850,8 @@ func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeSta
 	if b.bandwidthEstimate() >= target {
 		b.bandwidthAtLastRound = b.bandwidthEstimate()
 		b.roundsWithoutBandwidthGain = 0
+		b.roomInFlatRound = false
+		b.appLimitedFlatRounds = 0
 		if b.expireAckAggregationInStartup {
 			// Expire old excess delivery measurements now that bandwidth increased.
 			b.sampler.ResetMaxAckHeightTracker(0, b.roundTripCount)
@@ -799,11 +859,58 @@ func (b *bbrSender) checkIfFullBandwidthReached(lastPacketSendState *sendTimeSta
 		return
 	}
 
+	held := !b.lastSampleIsAppLimited && b.windowHeldMostOfRound(now)
+	b.roomInFlatRound = b.roomInFlatRound || !held
+	if b.lastSampleIsAppLimited {
+		if b.appLimitedFlatRounds++; b.appLimitedFlatRounds < bandwidthWindowSize {
+			return
+		}
+	}
 	b.roundsWithoutBandwidthGain++
 	if b.roundsWithoutBandwidthGain >= b.numStartupRtts ||
 		b.shouldExitStartupDueToLoss(lastPacketSendState) {
 		b.isAtFullBandwidth = true
+		if b.roomInFlatRound || b.roundsWithoutBandwidthGain < b.numStartupRtts {
+			b.unprovenBandwidth = b.bandwidthEstimate()
+		}
 	}
+}
+
+// maybeRestartStartup goes back to STARTUP when it ended unproven and the
+// bandwidth has since grown by as much as a round of STARTUP must bring:
+// what held the sender then has let go (an application that now has bulk to
+// send, a peer's window that opened), and PROBE_BW alone would grow the rate
+// by a quarter every eight round trips. Each time needs a quarter more
+// than the time before, so there is an end to them. Not when a queue stood
+// for the whole round: the path is full then, that is its proof, and STARTUP
+// would only take the queue from the connections that share it.
+func (b *bbrSender) maybeRestartStartup() {
+	if b.mode != bbrModeProbeBw || b.unprovenBandwidth == 0 ||
+		b.bandwidthEstimate() < Bandwidth(float64(b.unprovenBandwidth)*startupGrowthTarget) {
+		return
+	}
+	if b.roundMinRtt > b.getMinRtt()*5/4 {
+		b.unprovenBandwidth = 0
+		return
+	}
+	b.unprovenBandwidth = 0
+	b.isAtFullBandwidth = false
+	b.roundsWithoutBandwidthGain = 0
+	b.roomInFlatRound = false
+	b.appLimitedFlatRounds = 0
+	b.bandwidthAtLastRound = b.bandwidthEstimate()
+	b.recoveryState = bbrRecoveryStateNotInRecovery // STARTUP has none
+	b.enterStartupMode()
+}
+
+// windowHeldMostOfRound: whether the congestion window held the sender for
+// at least half of the round that ends now.
+func (b *bbrSender) windowHeldMostOfRound(now monotime.Time) bool {
+	held := b.windowHeldTime
+	if b.windowHeld {
+		held += now.Sub(b.windowHeldSince)
+	}
+	return 2*held >= now.Sub(b.roundStart)
 }
 
 func (b *bbrSender) maybeAppLimited(bytesInFlight protocol.ByteCount) {
