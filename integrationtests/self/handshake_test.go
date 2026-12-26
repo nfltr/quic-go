@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -416,6 +417,12 @@ func testHandshakeCloseListener(t *testing.T, createListener func(*tls.Config) *
 				// From now on, the second client's packets are dropped, so the server
 				// can't complete the handshake before the listener is closed.
 				close(connQueued)
+				// The client can't complete it either: until the server receives another packet,
+				// the amplification limit stops it from sending this certificate chain.
+				conf := getTLSConfigWithLongCertChain()
+				conf.Certificates = slices.Clone(conf.Certificates)
+				conf.Certificates[0].Certificate = slices.Repeat(conf.Certificates[0].Certificate, 5)
+				return conf, nil
 			}
 			return getTLSConfig(), nil
 		},
