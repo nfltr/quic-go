@@ -102,6 +102,12 @@ type sentPacketHandler struct {
 	// Only packets sent after a time-threshold increase can trigger another one.
 	minPNToRelaxReordering protocol.PacketNumber
 
+	// unsteadyAt is when the path last needed frequent ACKs (SteadyPath):
+	// a 1-RTT packet was lost, a probe timeout fired, or the congestion
+	// controller was in its startup or its window small.
+	unsteadyAt      monotime.Time
+	maxDatagramSize protocol.ByteCount
+
 	// Do we know that the peer completed address validation yet?
 	// Always true for the server.
 	peerCompletedAddressValidation bool
@@ -209,6 +215,7 @@ func NewSentPacketHandler(
 }
 
 func (h *sentPacketHandler) newCongestionController(initialMaxDatagramSize protocol.ByteCount) {
+	h.maxDatagramSize = initialMaxDatagramSize
 	h.ackedInfo, h.lostInfo = h.ackedInfo[:0], h.lostInfo[:0]
 	if h.useBBR {
 		h.congestionEx = bbr.New(h.rttStats, initialMaxDatagramSize)
@@ -252,6 +259,24 @@ func (h *sentPacketHandler) SetPacketThreshold(n protocol.PacketNumber) {
 }
 
 func (h *sentPacketHandler) PacketThresholdDisabled() bool { return h.packetThresholdDisabled }
+
+// steadyFor is how long a path must have been steady before its peer is
+// asked for fewer ACKs: a path that loses packets now and then keeps the
+// usual rate instead of asking for the other one again and again.
+const steadyFor = 500 * time.Millisecond
+
+// SteadyPath implements SentPacketHandler. What frequent ACKs are for:
+// BBR's startup reads the bandwidth from each, a sender whose window is
+// small waits for each, and recovery sends as they come. A sender out of
+// all three paces from an estimate that ACKs a quarter of the window apart
+// keep as well, and each ACK it does not get saves both ends a packet.
+func (h *sentPacketHandler) SteadyPath(now monotime.Time, packets int) bool {
+	if h.packetThresholdDisabled || h.congestion.InSlowStart() || h.congestion.InRecovery() ||
+		h.congestion.GetCongestionWindow() < protocol.ByteCount(4*packets)*h.maxDatagramSize {
+		h.unsteadyAt = now
+	}
+	return !h.unsteadyAt.IsZero() && now.Sub(h.unsteadyAt) >= max(steadyFor, 8*h.rttStats.SmoothedRTT())
+}
 
 func (h *sentPacketHandler) qlogRecoveryParametersSet(initial bool) {
 	if h.qlogger == nil {
@@ -1033,8 +1058,13 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				if h.congestionEx != nil {
 					h.lostInfo = append(h.lostInfo, congestion.LostPacketInfo{PacketNumber: pn, BytesLost: p.Length})
 				}
-				if encLevel == protocol.Encryption1RTT && h.ecnTracker != nil {
-					h.ecnTracker.LostPacket(pn)
+				if encLevel == protocol.Encryption1RTT {
+					if !p.IsPathMTUProbePacket {
+						h.unsteadyAt = now
+					}
+					if h.ecnTracker != nil {
+						h.ecnTracker.LostPacket(pn)
+					}
 				}
 			}
 		}
@@ -1113,6 +1143,9 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		h.qlogger.RecordEvent(qlog.PTOCountUpdated{PTOCount: h.ptoCount})
 	}
 	h.numProbesToSend += 2
+	if encLevel == protocol.Encryption1RTT {
+		h.unsteadyAt = now
+	}
 	//nolint:exhaustive // We never arm a PTO timer for 0-RTT packets.
 	switch encLevel {
 	case protocol.EncryptionInitial:
@@ -1210,6 +1243,7 @@ func (h *sentPacketHandler) TimeUntilSend() monotime.Time {
 }
 
 func (h *sentPacketHandler) SetMaxDatagramSize(s protocol.ByteCount) {
+	h.maxDatagramSize = s
 	h.congestion.SetMaxDatagramSize(s)
 }
 
@@ -1299,6 +1333,7 @@ func (h *sentPacketHandler) ResetForRetry(now monotime.Time) {
 func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSize protocol.ByteCount) {
 	h.rttStats.ResetForPathMigration()
 	h.packetThresholdDisabled = false
+	h.unsteadyAt = now
 	h.timeThresholdEighths = defaultTimeThresholdEighths
 	h.minPNToRelaxReordering = protocol.InvalidPacketNumber
 	h.lostPackets.Reset()

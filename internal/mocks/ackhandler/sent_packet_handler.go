@@ -675,6 +675,44 @@ func (c *MockSentPacketHandlerSetPacketThresholdCall) DoAndReturn(f func(protoco
 	return c
 }
 
+// SteadyPath mocks base method.
+func (m *MockSentPacketHandler) SteadyPath(now monotime.Time, packets int) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SteadyPath", now, packets)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// SteadyPath indicates an expected call of SteadyPath.
+func (mr *MockSentPacketHandlerMockRecorder) SteadyPath(now, packets any) *MockSentPacketHandlerSteadyPathCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SteadyPath", reflect.TypeOf((*MockSentPacketHandler)(nil).SteadyPath), now, packets)
+	return &MockSentPacketHandlerSteadyPathCall{Call: call}
+}
+
+// MockSentPacketHandlerSteadyPathCall wrap *gomock.Call
+type MockSentPacketHandlerSteadyPathCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockSentPacketHandlerSteadyPathCall) Return(arg0 bool) *MockSentPacketHandlerSteadyPathCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockSentPacketHandlerSteadyPathCall) Do(f func(monotime.Time, int) bool) *MockSentPacketHandlerSteadyPathCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockSentPacketHandlerSteadyPathCall) DoAndReturn(f func(monotime.Time, int) bool) *MockSentPacketHandlerSteadyPathCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // TimeUntilSend mocks base method.
 func (m *MockSentPacketHandler) TimeUntilSend() monotime.Time {
 	m.ctrl.T.Helper()

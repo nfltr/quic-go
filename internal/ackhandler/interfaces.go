@@ -41,4 +41,8 @@ type SentPacketHandler interface {
 	// PacketThresholdDisabled says if 1-RTT packet-threshold loss detection
 	// is off (a spurious loss was detected; a path migration turns it on).
 	PacketThresholdDisabled() bool
+	// SteadyPath says, once an ACK was handled at now, if the path needs no
+	// more ACKs than one every packets packets (Config.AckFrequency's
+	// SteadyThreshold has the rule).
+	SteadyPath(now monotime.Time, packets int) bool
 }

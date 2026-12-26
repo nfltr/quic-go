@@ -196,8 +196,10 @@ type Conn struct {
 
 	// ACK_FREQUENCY frames sent (sendAckFrequency), and whether the last
 	// asked for Reordering Threshold 0 (this side's packet threshold off)
+	// and for SteadyThreshold (the path is steady)
 	ackFreqSeq        uint64
 	ackFreqReorderOff bool
+	ackFreqSteady     bool
 
 	receivedRetry       bool
 	versionNegotiated   bool
@@ -1055,7 +1057,8 @@ var minAckDelay = protocol.TimerGranularity
 // and makes its Reordering Threshold this side's packet threshold
 // (draft-ietf-quic-ack-frequency section 9): at the handshake (sequence
 // 0), then again each time this side's packet threshold goes off or on
-// (maybeUpdateAckFrequency). While it is off (a spurious loss: the path
+// (maybeUpdateAckFrequency), and when the path becomes steady or stops
+// being so. While it is off (a spurious loss: the path
 // reorders past it) the request is Reordering Threshold 0: immediate ACKs
 // for reordering would speed no loss detection, and on a path reordering
 // past the threshold they were nearly one per late packet (0.3 ACK
@@ -1077,9 +1080,13 @@ func (c *Conn) sendAckFrequency() {
 		delay = c.rttStats.MinRTT() / 4
 	}
 	delay = min(max(delay, *c.peerParams.MinAckDelay, protocol.TimerGranularity), ackhandler.MaxAckDelay, c.peerParams.MaxAckDelay)
+	threshold := af.AckElicitingThreshold
+	if c.ackFreqSteady {
+		threshold = af.steadyThreshold()
+	}
 	c.queueControlFrame(&wire.AckFrequencyFrame{
 		SequenceNumber:        c.ackFreqSeq,
-		AckElicitingThreshold: af.AckElicitingThreshold,
+		AckElicitingThreshold: threshold,
 		RequestMaxAckDelay:    delay,
 		ReorderingThreshold:   reordering,
 	})
@@ -1089,9 +1096,16 @@ func (c *Conn) sendAckFrequency() {
 }
 
 // maybeUpdateAckFrequency asks again once an ACK turned this side's packet
-// threshold off (or a path migration on).
-func (c *Conn) maybeUpdateAckFrequency() {
-	if c.ackFreqSeq > 0 && c.sentPacketHandler.PacketThresholdDisabled() != c.ackFreqReorderOff {
+// threshold off (or a path migration on), and when the path became steady
+// (Config.AckFrequency's SteadyThreshold from now on) or no longer is.
+func (c *Conn) maybeUpdateAckFrequency(now monotime.Time) {
+	if c.ackFreqSeq == 0 {
+		return
+	}
+	n := c.config.AckFrequency.steadyThreshold()
+	steady := n > c.config.AckFrequency.AckElicitingThreshold && c.sentPacketHandler.SteadyPath(now, int(n))
+	if steady != c.ackFreqSteady || c.sentPacketHandler.PacketThresholdDisabled() != c.ackFreqReorderOff {
+		c.ackFreqSteady = steady
 		c.sendAckFrequency()
 	}
 }
@@ -2238,7 +2252,7 @@ func (c *Conn) handleAckFrame(frame *wire.AckFrame, encLevel protocol.Encryption
 	if err != nil {
 		return err
 	}
-	c.maybeUpdateAckFrequency()
+	c.maybeUpdateAckFrequency(rcvTime)
 	if !acked1RTTPacket {
 		return nil
 	}

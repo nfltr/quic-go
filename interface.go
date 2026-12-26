@@ -222,6 +222,15 @@ type AckFrequency struct {
 	// packets deep, or a packet this many below the largest it acknowledged;
 	// reordering within it waits for the threshold or the delay. At least 1.
 	ReorderingThreshold uint64
+	// SteadyThreshold: the Ack-Eliciting Threshold asked for instead while
+	// the path is steady: the congestion controller is out of its startup,
+	// its window holds four times this many packets, and no packet was lost
+	// for a while (500 ms and 8 round trips). The first loss asks for
+	// AckElicitingThreshold again; a hole ReorderingThreshold packets deep
+	// is acknowledged at once under both, so a loss is found as soon. It
+	// may exceed ReorderingThreshold; at most 64. 0: 30. Not above
+	// AckElicitingThreshold: one threshold throughout.
+	SteadyThreshold uint64
 	// MaxAckDelay: how long the peer may wait to acknowledge an ack-eliciting
 	// packet, at most 25 ms (and at least the peer's min_ack_delay). 0: a
 	// quarter of the min RTT when the frame is sent.

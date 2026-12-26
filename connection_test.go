@@ -3792,3 +3792,59 @@ func TestConnectionMaxPacketSize(t *testing.T) {
 		})
 	}
 }
+
+// TestConnectionAckFrequencyOfASteadyPath: the peer is asked for one ACK per
+// SteadyThreshold packets once the path is steady and for the usual rate
+// again when it no longer is, each time once, with the same Reordering
+// Threshold: a hole is acknowledged at once under both.
+func TestConnectionAckFrequencyOfASteadyPath(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		configured, up uint64
+	}{
+		{"default", 0, 30},
+		{"set", 60, 60},
+		{"one threshold", 9, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			sph := mockackhandler.NewMockSentPacketHandler(mockCtrl)
+			conn := newServerTestConnection(t, mockCtrl,
+				&Config{AckFrequency: &AckFrequency{AckElicitingThreshold: 9, ReorderingThreshold: 10, SteadyThreshold: tc.configured}},
+				false, connectionOptSentPacketHandler(sph), connectionOptRTT(20*time.Millisecond)).conn
+			minAckDelay := time.Millisecond
+			conn.peerParams = &wire.TransportParameters{MinAckDelay: &minAckDelay, MaxAckDelay: 25 * time.Millisecond}
+			var steady bool
+			sph.EXPECT().PacketThresholdDisabled().Return(false).AnyTimes()
+			sph.EXPECT().SetPacketThreshold(protocol.PacketNumber(10)).AnyTimes()
+			sph.EXPECT().SteadyPath(gomock.Any(), int(tc.up)).DoAndReturn(func(monotime.Time, int) bool { return steady }).AnyTimes()
+			var got []uint64
+			asked := func() []uint64 {
+				got = got[:0]
+				fs, _ := conn.framer.AppendControlFrames(nil, protocol.MaxByteCount, monotime.Now(), protocol.Version1)
+				for _, f := range fs {
+					af := f.Frame.(*wire.AckFrequencyFrame)
+					require.Equal(t, protocol.PacketNumber(10), af.ReorderingThreshold)
+					got = append(got, af.AckElicitingThreshold)
+				}
+				return got
+			}
+			conn.maybeUpdateAckFrequency(monotime.Now())
+			require.Empty(t, asked(), "nothing before the handshake is confirmed")
+			conn.sendAckFrequency()
+			require.Equal(t, []uint64{9}, asked())
+			steady = true
+			conn.maybeUpdateAckFrequency(monotime.Now())
+			conn.maybeUpdateAckFrequency(monotime.Now())
+			if tc.up == 0 {
+				require.Empty(t, asked())
+				return
+			}
+			require.Equal(t, []uint64{tc.up}, asked())
+			steady = false
+			conn.maybeUpdateAckFrequency(monotime.Now())
+			conn.maybeUpdateAckFrequency(monotime.Now())
+			require.Equal(t, []uint64{9}, asked())
+		})
+	}
+}

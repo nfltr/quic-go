@@ -38,6 +38,24 @@ func (c *Config) maxPacketSize() protocol.ByteCount {
 	return protocol.ByteCount(c.MaxPacketSize)
 }
 
+// maxSteadyThreshold bounds AckFrequency.SteadyThreshold: a receiver keeps as
+// many ranges of received packets, so whatever arrived between two ACKs
+// is in the next one.
+const maxSteadyThreshold = protocol.MaxNumAckRanges
+
+// defaultSteadyThreshold is AckFrequency.SteadyThreshold's default. A transfer
+// of 60 MB/s over 2 ms takes an eighth less CPU per byte at the receiver and
+// a fifth less at the sender than with 10 packets per ACK, at the same speed.
+// 60 saved more and was 1 % slower at 2 and 5 ms.
+const defaultSteadyThreshold = 30
+
+func (af *AckFrequency) steadyThreshold() uint64 {
+	if af.SteadyThreshold == 0 {
+		return defaultSteadyThreshold
+	}
+	return af.SteadyThreshold
+}
+
 func validateConfig(config *Config) error {
 	if config == nil {
 		return nil
@@ -70,6 +88,9 @@ func validateConfig(config *Config) error {
 	if af := config.AckFrequency; af != nil {
 		if af.ReorderingThreshold < 1 || af.AckElicitingThreshold >= af.ReorderingThreshold {
 			return fmt.Errorf("invalid AckFrequency: need 1 <= ReorderingThreshold (%d) and AckElicitingThreshold (%d) below it", af.ReorderingThreshold, af.AckElicitingThreshold)
+		}
+		if af.SteadyThreshold > maxSteadyThreshold {
+			return fmt.Errorf("invalid AckFrequency: SteadyThreshold %d above %d", af.SteadyThreshold, maxSteadyThreshold)
 		}
 		if af.MaxAckDelay < 0 || af.MaxAckDelay > ackhandler.MaxAckDelay {
 			return fmt.Errorf("invalid AckFrequency: MaxAckDelay %s not in [0, %s]", af.MaxAckDelay, ackhandler.MaxAckDelay)

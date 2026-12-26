@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nfltr/quic-go/internal/congestion"
 	"github.com/nfltr/quic-go/internal/mocks"
 	"github.com/nfltr/quic-go/internal/monotime"
 	"github.com/nfltr/quic-go/internal/protocol"
@@ -710,6 +711,81 @@ func TestSentPacketHandlerSetPacketThreshold(t *testing.T) {
 	_, err := sph.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pns[3:]...)}, protocol.Encryption1RTT, now)
 	require.NoError(t, err)
 	require.Equal(t, want, packets.Lost)
+}
+
+// steadyCongestion is a congestion controller whose state the test sets.
+type steadyCongestion struct {
+	congestion.SendAlgorithmWithDebugInfos
+	slowStart, recovery bool
+	window              protocol.ByteCount
+}
+
+func (c *steadyCongestion) InSlowStart() bool                       { return c.slowStart }
+func (c *steadyCongestion) InRecovery() bool                        { return c.recovery }
+func (c *steadyCongestion) GetCongestionWindow() protocol.ByteCount { return c.window }
+
+// TestSentPacketHandlerSteadyPath: a peer is asked for fewer ACKs only once
+// nothing has needed them for 500 ms and 8 round trips, and at once no more
+// when something does: a lost packet, a probe timeout, the congestion
+// controller's startup or recovery, a window below four thresholds.
+func TestSentPacketHandlerSteadyPath(t *testing.T) {
+	const threshold = 30
+	rttStats := utils.NewRTTStats()
+	rttStats.UpdateRTT(100*time.Millisecond, 0)
+	h := NewSentPacketHandler(0, 1200, rttStats, &utils.ConnectionStats{}, true, false, nil, protocol.PerspectiveServer, nil, utils.DefaultLogger, Congestion{}).(*sentPacketHandler)
+	h.handshakeConfirmed = true
+	cc := &steadyCongestion{SendAlgorithmWithDebugInfos: h.congestion, slowStart: true, window: 4 * threshold * 1200}
+	h.congestion = cc
+	now := monotime.Now()
+	const wait = 800 * time.Millisecond // 8 round trips
+	becomesSteady := func(after string) {
+		t.Helper()
+		require.False(t, h.SteadyPath(now, threshold), after)
+		require.False(t, h.SteadyPath(now.Add(wait-1), threshold), after)
+		now = now.Add(wait)
+		require.True(t, h.SteadyPath(now, threshold), after)
+	}
+	require.False(t, h.SteadyPath(now, threshold))
+	now = now.Add(time.Hour)
+	require.False(t, h.SteadyPath(now, threshold), "still in startup")
+	cc.slowStart = false
+	becomesSteady("startup")
+
+	cc.recovery = true
+	require.False(t, h.SteadyPath(now, threshold))
+	cc.recovery = false
+	becomesSteady("recovery")
+
+	cc.window--
+	require.False(t, h.SteadyPath(now, threshold))
+	cc.window++
+	becomesSteady("a small window")
+
+	var packets packetTracker
+	send := func() protocol.PacketNumber {
+		pn := h.PopPacketNumber(protocol.PacketNumberSpaceAppData)
+		h.SentPacket(now, pn, protocol.InvalidPacketNumber, nil, []Frame{packets.NewPingFrame(pn)}, protocol.Encryption1RTT, protocol.ECNNon, 1000, false, false)
+		return pn
+	}
+	var pns []protocol.PacketNumber
+	for range 5 {
+		pns = append(pns, send())
+	}
+	now = now.Add(100 * time.Millisecond)
+	_, err := h.ReceivedAck(&wire.AckFrame{AckRanges: ackRanges(pns[1:]...)}, protocol.Encryption1RTT, now)
+	require.NoError(t, err)
+	require.Equal(t, pns[:1], packets.Lost)
+	becomesSteady("a lost packet")
+
+	send()
+	now = h.GetLossDetectionTimeout()
+	require.NoError(t, h.OnLossDetectionTimeout(now))
+	becomesSteady("a probe timeout")
+
+	h.packetThresholdDisabled = true
+	require.False(t, h.SteadyPath(now, threshold), "the path reorders past the packet threshold")
+	h.MigratedPath(now, 1200)
+	require.False(t, h.SteadyPath(now.Add(time.Millisecond), threshold), "a new path")
 }
 
 func TestSentPacketHandlerPacketBasedLossDetection(t *testing.T) {

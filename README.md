@@ -37,7 +37,9 @@
 > reordering within its threshold forces no ACK; the sender's packet
 > threshold is that reordering threshold, and once a spurious loss turns
 > that threshold off it asks again for Reordering Threshold 0, so a path
-> reordering past it costs no immediate ACKs); an ACK reports first the
+> reordering past it costs no immediate ACKs, and while the path loses
+> nothing it asks for an ACK per 31 packets instead of its usual rate:
+> `AckFrequency.SteadyThreshold`); an ACK reports first the
 > ranges holding a packet received since the last one, also one the
 > 64-range history dropped, so a path with more holes open than that does
 > not get its late packets resent; an ACK costs the packets it

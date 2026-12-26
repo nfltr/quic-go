@@ -73,6 +73,7 @@ func TestConfigValidationAckFrequency(t *testing.T) {
 		{AckElicitingThreshold: 10, ReorderingThreshold: 10},
 		{AckElicitingThreshold: 1, ReorderingThreshold: 3, MaxAckDelay: 26 * time.Millisecond},
 		{AckElicitingThreshold: 1, ReorderingThreshold: 3, MaxAckDelay: -1},
+		{AckElicitingThreshold: 9, ReorderingThreshold: 10, SteadyThreshold: 65},
 	} {
 		require.Error(t, validateConfig(&Config{AckFrequency: &af}), "%+v", af)
 	}

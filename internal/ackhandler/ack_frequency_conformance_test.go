@@ -21,19 +21,24 @@ import (
 func TestAckFrequencyPolicyInvariants(t *testing.T) {
 	const (
 		n       = 5000
-		thresh  = 9
 		reorder = 10
 		delay   = 5 * time.Millisecond
 		step    = 20 * time.Microsecond
 	)
 	for _, tc := range []struct {
-		name string
-		loss float64
-		late int // places
+		name   string
+		loss   float64
+		late   int // places
+		thresh int
 	}{
-		{"reorder", 0, reorder - 1},
-		{"reorder and loss", 0.01, reorder - 1},
-		{"loss", 0.01, 0},
+		{"reorder", 0, reorder - 1, 9},
+		{"reorder and loss", 0.01, reorder - 1, 9},
+		{"loss", 0.01, 0, 9},
+		// A steady path's threshold is past the reordering threshold: a hole
+		// is reported as soon as under the smaller one.
+		{"steady, reorder", 0, reorder - 1, 30},
+		{"steady, reorder and loss", 0.01, reorder - 1, 30},
+		{"steady, loss", 0.01, 0, 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(1, 2))
@@ -52,7 +57,8 @@ func TestAckFrequencyPolicyInvariants(t *testing.T) {
 			sort.Slice(order, func(i, j int) bool { return order[i].key < order[j].key })
 
 			tr := newAppDataReceivedPacketTracker(utils.DefaultLogger)
-			tr.SetAckFrequency(ackFrequency(0, thresh, delay, reorder))
+			tr.SetAckFrequency(ackFrequency(0, 9, delay, reorder))
+			thresh := 9
 			rcvd := map[protocol.PacketNumber]bool{}
 			largest, largestAcked := protocol.PacketNumber(-1), protocol.PacketNumber(-1)
 			var unacked int
@@ -69,6 +75,10 @@ func TestAckFrequencyPolicyInvariants(t *testing.T) {
 			}
 			for _, p := range order {
 				now = now.Add(step)
+				if thresh != tc.thresh && largestAcked >= 0 { // the sender asks once an ACK came
+					thresh = tc.thresh
+					tr.SetAckFrequency(ackFrequency(1, uint64(tc.thresh), delay, reorder))
+				}
 				if ack(now) { // the run loop's ACK timer
 					unacked = 0
 				}

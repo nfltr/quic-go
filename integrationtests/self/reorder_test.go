@@ -123,7 +123,9 @@ func TestBulkUploadOnReorderingPath(t *testing.T) {
 		// ACK_FREQUENCY: reordering within 10 places forces
 		// no ACK, so the receiver sends one per 10 packets instead of about
 		// one per 2-3, at the same rate.
-		{"bbr/clean/ackfreq", bbr, 0, 0, 0.85, quiclinkAcks, 0.12, 0, 0},
+		// A steady path (from about half of the transfer on: 8 round trips after
+		// the startup) is asked for one per 31: 0.07 in all, 0.096 without.
+		{"bbr/clean/ackfreq", bbr, 0, 0, 0.85, quiclinkAcks, 0.08, 0, 0},
 		{"bbr/reorder/ackfreq", bbr, 0.3, 0, 0.85, quiclinkAcks, 0.12, 0, 0},
 		{"bbr/reorder+loss/ackfreq", bbr, 0.3, 0.0005, 0.5, quiclinkAcks, 0.15, 0, 0},
 		// Reordering past the Reordering Threshold (up to 40 places, lane
