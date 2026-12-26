@@ -19,8 +19,8 @@ const (
 )
 
 // This is the largest possible size of a stream-related control frame
-// (which is the RESET_STREAM frame).
-const maxStreamControlFrameSize = 25
+// (which is the RESET_STREAM_AT frame): the frame type, and four varints of up to 8 bytes.
+const maxStreamControlFrameSize = 33
 
 type streamFrameGetter interface {
 	priority() (urgency int8, incremental bool, generation uint32)
@@ -257,7 +257,7 @@ func (f *framer) AppendControlFrames(
 	for id, str := range f.streamsWithControlFrames {
 	start:
 		remainingLen := maxLen - length
-		if remainingLen <= maxStreamControlFrameSize {
+		if remainingLen < maxStreamControlFrameSize {
 			break
 		}
 		fr, ok, hasMore := str.getControlFrame(now)
@@ -304,7 +304,7 @@ func (f *framer) AppendControlFrames(
 // This is a hack.
 // It is easier to implement than propagating an error return value in QueueControlFrame.
 // The correct solution would be to queue frames with their respective structs.
-// See https://github.com/quic-go/quic-go/issues/4271 for the queueing of stream-related control frames.
+// See https://github.com/nfltr/quic-go/issues/4271 for the queueing of stream-related control frames.
 func (f *framer) QueuedTooManyControlFrames() bool {
 	return f.queuedTooManyControlFrames
 }

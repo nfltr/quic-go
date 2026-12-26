@@ -100,7 +100,7 @@ func TestFramerStreamControlFrames(t *testing.T) {
 	require.Equal(t, ping.Length(protocol.Version1)+mdf1.Length(protocol.Version1)+mdf2.Length(protocol.Version1), l)
 }
 
-// If there are less than 25 bytes left, no more stream-related control frames are enqueued.
+// If there are less than 33 bytes left, no more stream-related control frames are enqueued.
 // This avoids dequeueing a frame from the stream that would be too large to fit into the packet.
 func TestFramerStreamControlFramesSizing(t *testing.T) {
 	mdf1 := &wire.MaxStreamDataFrame{MaximumStreamData: 1337}
@@ -113,6 +113,30 @@ func TestFramerStreamControlFramesSizing(t *testing.T) {
 	require.Equal(t, protocol.ByteCount(len(frames))*mdf1.Length(protocol.Version1), l)
 	require.Greater(t, l, protocol.ByteCount(100-maxStreamControlFrameSize))
 	require.LessOrEqual(t, l, protocol.ByteCount(100))
+}
+
+// The largest stream-related control frame is only taken from the stream if it fits into the packet.
+func TestFramerLargestStreamControlFrame(t *testing.T) {
+	frame := &wire.ResetStreamFrame{
+		StreamID:     1 << 40,
+		ErrorCode:    1 << 61,
+		FinalSize:    1 << 40,
+		ReliableSize: 1<<40 - 1,
+	}
+	size := frame.Length(protocol.Version1)
+	str := NewMockStreamControlFrameGetter(gomock.NewController(t))
+	framer := newFramer(newConnectionFlowController(0, 0, nil, nil, nil))
+	framer.AddStreamWithControlFrames(1<<40, str)
+	for maxLen := range size {
+		frames, l := framer.AppendControlFrames(nil, maxLen, monotime.Now(), protocol.Version1)
+		require.Empty(t, frames)
+		require.Zero(t, l)
+	}
+	require.True(t, framer.HasData())
+	str.EXPECT().getControlFrame(gomock.Any()).Return(ackhandler.Frame{Frame: frame}, true, false)
+	frames, l := framer.AppendControlFrames(nil, size, monotime.Now(), protocol.Version1)
+	require.Equal(t, []ackhandler.Frame{{Frame: frame}}, frames)
+	require.Equal(t, size, l)
 }
 
 func TestFramerStreamDataBlocked(t *testing.T) {
