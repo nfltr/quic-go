@@ -118,7 +118,7 @@ func newConn(c OOBCapablePacketConn, supportsDF bool, o sockOpts) (*oobConn, err
 		if _, ok := c.(net.Conn); !ok {
 			return nil, errors.New("quic: OOBCapablePacketConn must implement net.Conn or ReadBatch")
 		}
-		bc = ipv4.NewPacketConn(c)
+		bc = newRawBatchConn(ipv4.NewPacketConn(c), rawConn)
 	}
 
 	msgs := make([]ipv4.Message, batchSize)
@@ -302,7 +302,11 @@ func parseOOB(data []byte, p *receivedPacket) (groSeg int, _ error) {
 
 // WritePacket writes a new packet.
 func (c *oobConn) WritePacket(b []byte, addr net.Addr, packetInfoOOB []byte, gsoSize uint16, ecn protocol.ECN) (int, error) {
-	n, _, err := c.WriteMsgUDP(b, c.appendOOB(packetInfoOOB, addr, gsoSize, ecn), addr.(*net.UDPAddr))
+	oob := c.appendOOB(packetInfoOOB, addr, gsoSize, ecn)
+	if c.writeNow(b, addr, oob) {
+		return len(b), nil
+	}
+	n, _, err := c.WriteMsgUDP(b, oob, addr.(*net.UDPAddr))
 	return n, err
 }
 

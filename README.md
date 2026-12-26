@@ -54,7 +54,11 @@ Linux it uses the UDP offloads further: a GSO batch holds up to 44
 full-size packets (was 20 KiB, 14), and receive turns on UDP GRO, the
 kernel's coalesced buffer split back into its packets in order before
 the connection sees them (`Transport.DisableGRO` turns it off, as
-`Transport.DisableGSO` does GSO), and a connection queues up to 4096
+`Transport.DisableGSO` does GSO), its reads and writes of the socket go to
+the kernel directly, not announced to Go's scheduler as calls that may
+block (they never do, and each announced one woke the runtime's monitor
+thread on a connection idle between its packets; a socket over 200 MB/s
+keeps the announced calls), and a connection queues up to 4096
 received packets not yet processed (256 upstream), eight such reads, so a
 receiver busy for one read no longer drops the rest of it (a peer's
 datagram over the Transport's `MaxPacketSize`, 1452 bytes by default, is
