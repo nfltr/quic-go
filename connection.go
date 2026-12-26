@@ -869,6 +869,14 @@ type ConnectionStats struct {
 	// packet sent late (the process did not run, or could not send) moves
 	// it later.
 	IdleTimeoutStart time.Time
+
+	// UnackedSince is since when the peer has acknowledged nothing although
+	// it had something to acknowledge: the later of its last ACK of a new
+	// ack-eliciting packet and the first such packet sent after that. It is
+	// zero while no such packet waits for its ACK. A path may carry the
+	// peer's packets, so that the connection never times out, and none of
+	// ours (or none of ours that are large). Path MTU probes do not count.
+	UnackedSince time.Time
 }
 
 // ConnectionStats returns statistics about the connection.
@@ -890,6 +898,7 @@ func (c *Conn) ConnectionStats() ConnectionStats {
 		PacketsLost:     c.connStats.PacketsLost.Load(),
 
 		IdleTimeoutStart: monotime.Time(c.idleStart.Load()).ToTime(),
+		UnackedSince:     monotime.Time(c.connStats.UnackedSince.Load()).ToTime(),
 	}
 }
 

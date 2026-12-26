@@ -444,6 +444,9 @@ func (h *sentPacketHandler) SentPacket(
 
 	if p.Outstanding() {
 		pnSpace.numOutstanding++
+		if encLevel == protocol.Encryption1RTT && h.connStats.UnackedSince.Load() == 0 {
+			h.connStats.UnackedSince.Store(int64(t))
+		}
 	}
 	h.hist.SentPacket(pn, p)
 	if !isAckEliciting {
@@ -620,7 +623,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 		return false, nil
 	}
 
-	var acked1RTTPacket bool
+	var acked1RTTPacket, ackedOutstanding bool
 	for _, p := range ackedPackets {
 		if p.includedInBytesInFlight {
 			h.congestion.OnPacketAcked(p.PacketNumber, p.Length, priorInFlight, rcvTime)
@@ -630,6 +633,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 		}
 		if p.EncryptionLevel == protocol.Encryption1RTT {
 			acked1RTTPacket = true
+			ackedOutstanding = ackedOutstanding || p.Outstanding()
 		}
 		h.removeFromBytesInFlight(p.packet)
 		if !p.isPathProbePacket {
@@ -639,6 +643,10 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 
 	h.flushCongestionEvent(priorInFlight, rcvTime)
 	h.checkBlackHole(rcvTime)
+	if ackedOutstanding {
+		h.connStats.UnackedSince.Store(int64(rcvTime))
+	}
+	h.nothingUnacked()
 
 	// After this point, we must not use ackedPackets any longer!
 	// We've already returned the buffers.
@@ -1122,6 +1130,7 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		h.detectLostPackets(now, encLevel)
 		h.flushCongestionEvent(priorInFlight, now)
 		h.checkBlackHole(now)
+		h.nothingUnacked()
 		return nil
 	}
 
@@ -1273,6 +1282,15 @@ func (h *sentPacketHandler) SetMaxDatagramSize(s protocol.ByteCount) {
 // they must be no larger than that.
 func (h *sentPacketHandler) SetOnBlackHole(f func(now monotime.Time)) { h.onBlackHole = f }
 
+// nothingUnacked clears ConnectionStats.UnackedSince when no 1-RTT packet
+// waits for its ACK. It is not called for a packet that is only sent again as
+// a probe: that one is still unacknowledged.
+func (h *sentPacketHandler) nothingUnacked() {
+	if h.appDataPackets.numOutstanding == 0 {
+		h.connStats.UnackedSince.Store(0)
+	}
+}
+
 func (h *sentPacketHandler) checkBlackHole(now monotime.Time) {
 	if h.blackHole.Detected() && h.onBlackHole != nil {
 		h.onBlackHole(now)
@@ -1385,6 +1403,7 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 		h.hist.RemovePathProbe(pn)
 	}
 	h.blackHole = newMTUBlackHole()
+	h.nothingUnacked()
 	h.newCongestionController(initialMaxDatagramSize)
 	h.qlogRecoveryParametersSet(true)
 	h.setLossDetectionTimer(now)

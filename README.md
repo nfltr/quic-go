@@ -87,6 +87,9 @@ timeout packets are at most 1200 bytes, so they arrive, and more than three
 loss bursts of large packets alone put the connection back to 1200 bytes, the
 search for more starting again after a minute (RFC 9000 14.3, RFC 8899 4.3;
 quinn's black hole detector).
+`ConnectionStats`' `UnackedSince` is since when the peer acknowledged nothing
+although something waited for its ACK, so a liveness check sees a path that
+carries the peer's packets and none of ours.
 `master` mirrors upstream.
 
 Fixes taken from later upstream commits, each with its test:
