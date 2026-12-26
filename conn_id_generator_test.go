@@ -151,6 +151,32 @@ func TestConnIDGeneratorRetiring(t *testing.T) {
 	}
 }
 
+func TestConnIDGeneratorRetiredConnIDLimit(t *testing.T) {
+	var added, removed []protocol.ConnectionID
+	initialConnID := protocol.ParseConnectionID([]byte{1, 1, 1, 1})
+	g := newConnIDGenerator(
+		&packetHandlerMap{},
+		initialConnID,
+		nil,
+		newStatelessResetter(&StatelessResetKey{1, 2, 3, 4}),
+		connRunnerCallbacks{
+			AddConnectionID:    func(c protocol.ConnectionID) { added = append(added, c) },
+			RemoveConnectionID: func(c protocol.ConnectionID) { removed = append(removed, c) },
+		},
+		func(wire.Frame) {},
+		&protocol.DefaultConnectionIDGenerator{ConnLen: 5},
+	)
+	require.NoError(t, g.SetMaxActiveConnIDs(2))
+	now := monotime.Now()
+	// retired first, but expires last
+	require.NoError(t, g.Retire(0, protocol.ParseConnectionID([]byte{9, 9, 9, 9}), now.Add(time.Hour)))
+	for seq := range uint64(maxConnIDsToRetire + 1) {
+		require.NoError(t, g.Retire(seq+1, protocol.ParseConnectionID([]byte{9, 9, 9, 9}), now))
+	}
+	// the connection IDs that expire first are removed
+	require.Equal(t, []protocol.ConnectionID{added[0], added[1]}, removed)
+}
+
 func TestConnIDGeneratorRemoveAll(t *testing.T) {
 	t.Run("with initial client destination connection ID", func(t *testing.T) {
 		testConnIDGeneratorRemoveAll(t, true)
