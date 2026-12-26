@@ -158,18 +158,22 @@ func (pm *pathManager) HandlePathResponseFrame(f *wire.PathResponseFrame) {
 	}
 }
 
-// SwitchToPath is called when the connection switches to a new path
-func (pm *pathManager) SwitchToPath(addr net.Addr) {
+// SwitchToPath is called when the connection switches to a new path.
+// It returns the ID of that path.
+func (pm *pathManager) SwitchToPath(addr net.Addr) pathID {
+	id := invalidPathID
 	// retire all other paths
 	for _, path := range pm.paths {
 		if addrsEqual(path.addr, addr) {
 			pm.logger.Debugf("switching to path %d (%s)", path.id, addr)
+			id = path.id
 			continue
 		}
 		pm.retireConnID(path.id)
 	}
 	clear(pm.paths)
 	pm.paths = pm.paths[:0]
+	return id
 }
 
 type pathManagerAckHandler pathManager
