@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"golang.org/x/net/ipv4"
 	"golang.org/x/sys/unix"
 )
 
@@ -60,6 +61,16 @@ func parseIPv4PktInfo(body []byte) (ip netip.Addr, ifIndex uint32, ok bool) {
 		return netip.Addr{}, 0, false
 	}
 	return netip.AddrFrom4(*(*[4]byte)(body[8:12])), binary.NativeEndian.Uint32(body), true
+}
+
+func marshalIPv4PktInfo(ip [4]byte, ifIndex uint32) []byte {
+	// struct in_pktinfo {
+	// 	unsigned int   ipi_ifindex;  /* Interface index */
+	// 	struct in_addr ipi_spec_dst; /* Local address */
+	// 	struct in_addr ipi_addr;     /* Header Destination address */
+	// };
+	cm := ipv4.ControlMessage{Src: ip[:], IfIndex: int(ifIndex)}
+	return cm.Marshal()
 }
 
 // isGSOEnabled tests if the kernel supports GSO.

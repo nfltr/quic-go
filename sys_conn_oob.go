@@ -348,17 +348,7 @@ func (info *packetInfo) OOB() []byte {
 		return nil
 	}
 	if info.addr.Is4() {
-		ip := info.addr.As4()
-		// struct in_pktinfo {
-		// 	unsigned int   ipi_ifindex;  /* Interface index */
-		// 	struct in_addr ipi_spec_dst; /* Local address */
-		// 	struct in_addr ipi_addr;     /* Header Destination address */
-		// };
-		cm := ipv4.ControlMessage{
-			Src:     ip[:],
-			IfIndex: int(info.ifIndex),
-		}
-		return cm.Marshal()
+		return marshalIPv4PktInfo(info.addr.As4(), info.ifIndex)
 	} else if info.addr.Is6() {
 		ip := info.addr.As16()
 		// struct in6_pktinfo {

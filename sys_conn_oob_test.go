@@ -5,6 +5,7 @@ package quic
 import (
 	"fmt"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -200,6 +201,49 @@ func TestSysConnPacketInfoIPv4(t *testing.T) {
 		require.Equal(t, net.IPv4(127, 0, 0, 1).String(), p.info.addr.String())
 	case <-time.After(time.Second):
 		t.Fatal("timeout waiting for packet")
+	}
+}
+
+// A reply must be sent from the address the client sent to,
+// not from the address the kernel's route lookup would pick.
+func TestSysConnPacketInfoSourceAddress(t *testing.T) {
+	// Linux routes all of 127.0.0.0/8 to lo. Other OSes need an alias for 127.0.0.2.
+	ip := net.IPv4(127, 0, 0, 2).To4()
+	if ln, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip}); err != nil {
+		if runtime.GOOS != "linux" {
+			t.Skip("requires 127.0.0.2 on lo0, add it with: sudo ifconfig lo0 alias 127.0.0.2/32")
+		}
+		require.NoError(t, err)
+	} else {
+		ln.Close()
+	}
+
+	for _, network := range []string{"udp4", "udp"} { // udp: a dual-stack socket
+		t.Run(network, func(t *testing.T) {
+			udpConn, err := net.ListenUDP(network, nil)
+			require.NoError(t, err)
+			defer udpConn.Close()
+			server, err := newConn(udpConn, true, sockOpts{})
+			require.NoError(t, err)
+			client, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			require.NoError(t, err)
+			defer client.Close()
+			require.NoError(t, udpConn.SetReadDeadline(time.Now().Add(5*time.Second)))
+			require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+			serverAddr := &net.UDPAddr{IP: ip, Port: udpConn.LocalAddr().(*net.UDPAddr).Port}
+
+			_, err = client.WriteToUDP([]byte("foobar"), serverAddr)
+			require.NoError(t, err)
+			p, err := server.ReadPacket()
+			require.NoError(t, err)
+			require.Equal(t, ip.String(), p.info.addr.String())
+
+			_, err = server.WritePacket([]byte("raboof"), p.remoteAddr, p.info.OOB(), 0, protocol.ECNUnsupported)
+			require.NoError(t, err)
+			_, from, err := client.ReadFromUDP(make([]byte, 64))
+			require.NoError(t, err)
+			require.Equal(t, serverAddr.String(), from.String())
+		})
 	}
 }
 
