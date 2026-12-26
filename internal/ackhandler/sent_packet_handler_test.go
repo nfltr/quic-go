@@ -672,6 +672,17 @@ func TestSentPacketHandlerDelayBasedLossDetection(t *testing.T) {
 	require.Len(t, packets.Lost, 1)
 	sph.OnLossDetectionTimeout(sph.GetLossDetectionTimeout())
 	require.Equal(t, []protocol.PacketNumber{pn1, pn2, pn3}, packets.Lost)
+
+	// the timer is also armed if only an MTU probe is left
+	sendPacket(t, now, true)
+	pn5 := sendPacket(t, now, false)
+	_, err = sph.ReceivedAck(
+		&wire.AckFrame{AckRanges: ackRanges(pn5)},
+		protocol.EncryptionInitial,
+		now.Add(time.Second),
+	)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(time.Second*9/8), sph.GetLossDetectionTimeout())
 }
 
 // spec/AckFrequency.tla (github.com/nfltr/link) NoSpuriousLoss, mutant
