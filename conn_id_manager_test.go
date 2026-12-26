@@ -2,6 +2,7 @@ package quic
 
 import (
 	"crypto/rand"
+	"slices"
 	"testing"
 
 	"github.com/nfltr/quic-go/internal/protocol"
@@ -424,10 +425,7 @@ func TestConnIDManagerRetransmittedConnIDs(t *testing.T) {
 	// once the path is closed, its connection ID is retired again instead of being queued
 	m.RetireConnIDForPath(2)
 	require.NoError(t, m.Add(f3))
-	require.Equal(t, []wire.Frame{
-		&wire.RetireConnectionIDFrame{SequenceNumber: 3},
-		&wire.RetireConnectionIDFrame{SequenceNumber: 3},
-	}, frameQueue)
+	require.Equal(t, []wire.Frame{&wire.RetireConnectionIDFrame{SequenceNumber: 3}}, frameQueue)
 	_, ok = m.GetConnIDForPath(3)
 	require.False(t, ok)
 }
@@ -462,6 +460,7 @@ func TestConnIDManagerSwitchToPath(t *testing.T) {
 	require.Equal(t, connID(1), m.Get())
 	require.Equal(t, []wire.Frame{&wire.RetireConnectionIDFrame{SequenceNumber: 2}}, frameQueue)
 	frameQueue = nil
+	m.AckedRetireConnectionIDFrame(2)
 	// a retransmission of connection ID 2 is retired again instead of being queued
 	require.NoError(t, m.Add(newConnIDFrame(2)))
 	require.Equal(t, []wire.Frame{&wire.RetireConnectionIDFrame{SequenceNumber: 2}}, frameQueue)
@@ -522,6 +521,53 @@ func TestConnIDManagerClose(t *testing.T) {
 	require.Panics(t, func() { m.SetStatelessResetToken(protocol.StatelessResetToken{}) })
 }
 
+func TestConnIDManagerRetireConnectionIDFrames(t *testing.T) {
+	// RFC 9000, Section 5.1.2 recommends allowing at least twice the active_connection_id_limit.
+	require.GreaterOrEqual(t, maxRetiredConnIDs, 2*protocol.MaxActiveConnectionIDs)
+
+	var frameQueue []wire.Frame
+	m := newConnIDManager(
+		protocol.ParseConnectionID([]byte{1, 2, 3, 4}),
+		func(protocol.StatelessResetToken) {},
+		func(protocol.StatelessResetToken) {},
+		func(f wire.Frame) { frameQueue = append(frameQueue, f) },
+	)
+	rq := newRetransmissionQueue()
+	rq.onRetireConnIDAcked = m.AckedRetireConnectionIDFrame
+	handler := rq.AckHandler(protocol.Encryption1RTT)
+	// every NEW_CONNECTION_ID frame retires the previous connection ID
+	add := func(seq uint64) error {
+		return m.Add(&wire.NewConnectionIDFrame{
+			SequenceNumber: seq,
+			RetirePriorTo:  seq,
+			ConnectionID:   protocol.ParseConnectionID([]byte{1, 2, 3, byte(seq)}),
+		})
+	}
+	require.NoError(t, add(1))
+	require.NoError(t, add(2))
+	// a retransmitted connection ID is only retired again once the RETIRE_CONNECTION_ID frame was acknowledged
+	require.NoError(t, add(1))
+	require.Equal(t, []wire.Frame{
+		&wire.RetireConnectionIDFrame{SequenceNumber: 0},
+		&wire.RetireConnectionIDFrame{SequenceNumber: 1},
+	}, frameQueue)
+
+	// a lost frame is sent again and still counts, an acknowledged one doesn't
+	handler.OnLost(frameQueue[0])
+	handler.OnAcked(frameQueue[1])
+	require.Equal(t, frameQueue[0], rq.GetFrame(protocol.Encryption1RTT, protocol.MaxByteCount, protocol.Version1))
+	frameQueue = nil
+	require.NoError(t, add(1))
+	require.Equal(t, []wire.Frame{&wire.RetireConnectionIDFrame{SequenceNumber: 1}}, frameQueue)
+	handler.OnAcked(frameQueue[0])
+
+	// retire connection IDs up to the limit, without acknowledging any
+	for seq := uint64(3); seq < maxRetiredConnIDs+2; seq++ {
+		require.NoError(t, add(seq))
+	}
+	require.ErrorIs(t, add(maxRetiredConnIDs+2), &qerr.TransportError{ErrorCode: qerr.ConnectionIDLimitError})
+}
+
 func BenchmarkConnIDManagerReordered(b *testing.B) {
 	benchmarkConnIDManager(b, true)
 }
@@ -567,6 +613,9 @@ func benchmarkConnIDManager(b *testing.B, reordered bool) {
 		})
 		if i > protocol.MaxActiveConnectionIDs-2 {
 			m.updateConnectionID()
+		}
+		for _, seq := range slices.Clone(m.retiring) {
+			m.AckedRetireConnectionIDFrame(seq)
 		}
 	}
 }

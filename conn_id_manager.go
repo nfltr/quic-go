@@ -11,6 +11,9 @@ import (
 	"github.com/nfltr/quic-go/internal/wire"
 )
 
+// maxRetiredConnIDs is the maximum number of retired connection IDs whose RETIRE_CONNECTION_ID frame wasn't acknowledged.
+const maxRetiredConnIDs = 32
+
 type newConnID struct {
 	SequenceNumber      uint64
 	ConnectionID        protocol.ConnectionID
@@ -23,6 +26,11 @@ type connIDManager struct {
 	highestUsedSequenceNumber uint64 // the highest sequence number taken from the queue
 	pathMx                    sync.Mutex
 	pathProbing               map[pathID]newConnID // initialized lazily
+
+	// Sequence numbers whose RETIRE_CONNECTION_ID frame wasn't acknowledged yet.
+	// It has its own mutex, since not every caller of retire holds pathMx.
+	retiringMx sync.Mutex
+	retiring   []uint64
 
 	handshakeComplete         bool
 	activeSequenceNumber      uint64
@@ -73,6 +81,12 @@ func (h *connIDManager) Add(f *wire.NewConnectionIDFrame) error {
 	if len(h.queue) >= protocol.MaxActiveConnectionIDs {
 		return &qerr.TransportError{ErrorCode: qerr.ConnectionIDLimitError}
 	}
+	if h.numRetiring() > maxRetiredConnIDs {
+		return &qerr.TransportError{
+			ErrorCode:    qerr.ConnectionIDLimitError,
+			ErrorMessage: "too many unacknowledged RETIRE_CONNECTION_ID frames",
+		}
+	}
 	return nil
 }
 
@@ -88,9 +102,7 @@ func (h *connIDManager) add(f *wire.NewConnectionIDFrame) error {
 	if f.RetirePriorTo != 0 && h.pathProbing != nil {
 		for id, entry := range h.pathProbing {
 			if entry.SequenceNumber < f.RetirePriorTo {
-				h.queueControlFrame(&wire.RetireConnectionIDFrame{
-					SequenceNumber: entry.SequenceNumber,
-				})
+				h.retire(entry.SequenceNumber)
 				h.removeStatelessResetToken(entry.StatelessResetToken)
 				delete(h.pathProbing, id)
 			}
@@ -104,7 +116,7 @@ func (h *connIDManager) add(f *wire.NewConnectionIDFrame) error {
 			if entry.SequenceNumber >= f.RetirePriorTo {
 				newQueue = append(newQueue, entry)
 			} else {
-				h.queueControlFrame(&wire.RetireConnectionIDFrame{SequenceNumber: entry.SequenceNumber})
+				h.retire(entry.SequenceNumber)
 			}
 		}
 		h.queue = newQueue
@@ -118,9 +130,7 @@ func (h *connIDManager) add(f *wire.NewConnectionIDFrame) error {
 		// or skipped because the NEW_CONNECTION_ID frame was reordered.
 		// Send the RETIRE_CONNECTION_ID frame immediately.
 		if f.SequenceNumber <= h.highestUsedSequenceNumber || f.SequenceNumber < h.highestRetired {
-			h.queueControlFrame(&wire.RetireConnectionIDFrame{
-				SequenceNumber: f.SequenceNumber,
-			})
+			h.retire(f.SequenceNumber)
 		} else if err := h.addConnectionID(f.SequenceNumber, f.ConnectionID, f.StatelessResetToken); err != nil {
 			return err
 		}
@@ -195,9 +205,7 @@ func (h *connIDManager) updateConnectionID() {
 // replaceActiveConnectionID retires the active connection ID, and makes c the active connection ID.
 // It doesn't add the stateless reset token of c.
 func (h *connIDManager) replaceActiveConnectionID(c newConnID) {
-	h.queueControlFrame(&wire.RetireConnectionIDFrame{
-		SequenceNumber: h.activeSequenceNumber,
-	})
+	h.retire(h.activeSequenceNumber)
 	if h.activeStatelessResetToken != nil {
 		h.removeStatelessResetToken(*h.activeStatelessResetToken)
 	}
@@ -243,6 +251,36 @@ func (h *connIDManager) SetStatelessResetToken(token protocol.StatelessResetToke
 
 func (h *connIDManager) SentPacket() {
 	h.packetsSinceLastChange++
+}
+
+// retire queues a RETIRE_CONNECTION_ID frame, unless one for this sequence number wasn't acknowledged yet,
+// which happens when the peer retransmits a NEW_CONNECTION_ID frame for a retired connection ID.
+func (h *connIDManager) retire(seq uint64) {
+	h.retiringMx.Lock()
+	if slices.Contains(h.retiring, seq) {
+		h.retiringMx.Unlock()
+		return
+	}
+	h.retiring = append(h.retiring, seq)
+	h.retiringMx.Unlock()
+
+	h.queueControlFrame(&wire.RetireConnectionIDFrame{SequenceNumber: seq})
+}
+
+func (h *connIDManager) numRetiring() int {
+	h.retiringMx.Lock()
+	defer h.retiringMx.Unlock()
+
+	return len(h.retiring)
+}
+
+// AckedRetireConnectionIDFrame is called when the peer acknowledges a RETIRE_CONNECTION_ID frame.
+// A lost frame is retransmitted, and keeps counting towards the limit.
+func (h *connIDManager) AckedRetireConnectionIDFrame(seq uint64) {
+	h.retiringMx.Lock()
+	defer h.retiringMx.Unlock()
+
+	h.retiring = slices.DeleteFunc(h.retiring, func(s uint64) bool { return s == seq })
 }
 
 func (h *connIDManager) shouldUpdateConnID() bool {
@@ -312,9 +350,7 @@ func (h *connIDManager) RetireConnIDForPath(pathID pathID) {
 	if !ok {
 		return
 	}
-	h.queueControlFrame(&wire.RetireConnectionIDFrame{
-		SequenceNumber: entry.SequenceNumber,
-	})
+	h.retire(entry.SequenceNumber)
 	h.removeStatelessResetToken(entry.StatelessResetToken)
 	delete(h.pathProbing, pathID)
 }

@@ -534,6 +534,7 @@ func (c *Conn) preSetup() {
 	c.handshakeStream = newCryptoStream()
 	c.sendQueue = newSendQueue(c.conn)
 	c.retransmissionQueue = newRetransmissionQueue()
+	c.retransmissionQueue.onRetireConnIDAcked = c.connIDManager.AckedRetireConnectionIDFrame
 	c.frameParser = *wire.NewFrameParser(
 		c.config.EnableDatagrams,
 		c.config.EnableStreamResetPartialDelivery,

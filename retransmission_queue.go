@@ -18,6 +18,9 @@ type retransmissionQueue struct {
 	initial   *framesToRetransmit
 	handshake *framesToRetransmit
 	appData   framesToRetransmit
+
+	// called when a RETIRE_CONNECTION_ID frame is acknowledged, might be nil
+	onRetireConnIDAcked func(seq uint64)
 }
 
 func newRetransmissionQueue() *retransmissionQueue {
@@ -152,7 +155,12 @@ func (q *retransmissionQueueHandshakeAckHandler) OnLost(f wire.Frame) {
 
 type retransmissionQueueAppDataAckHandler retransmissionQueue
 
-func (q *retransmissionQueueAppDataAckHandler) OnAcked(wire.Frame) {}
+func (q *retransmissionQueueAppDataAckHandler) OnAcked(f wire.Frame) {
+	if rf, ok := f.(*wire.RetireConnectionIDFrame); ok && q.onRetireConnIDAcked != nil {
+		q.onRetireConnIDAcked(rf.SequenceNumber)
+	}
+}
+
 func (q *retransmissionQueueAppDataAckHandler) OnLost(f wire.Frame) {
 	(*retransmissionQueue)(q).addAppData(f)
 }
