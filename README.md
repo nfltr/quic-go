@@ -81,6 +81,25 @@ bytes of their own, for 9000-byte MTU paths, so the default buffers stay
 1452; a Config sending more than its Transport reads is refused).
 `master` mirrors upstream.
 
+Fixes taken from later upstream commits, each with its test:
+
+- `5a6c94ec`: a connection whose send queue frees up before its run loop looks keeps sending.
+- `9e5983c6`: the loss timer stays set while a lost packet waits for its time.
+- `254a5393`: a Write blocked when its stream is reset returns the reset, not a count of bytes never sent.
+- `1609d9ac`: retired connection IDs kept until they expire are limited.
+- `37a22dd9`: Retire Prior To counts in every NEW_CONNECTION_ID frame, reordered ones too.
+- `cbf4b204`: a connection ID the peer sends again is not retired or used twice.
+- `ede8e51f`: a connection that migrates takes the new path's connection ID and retires the old one, so it survives any number of NAT rebindings.
+- `15baf535`: only new paths count against the limit of three paths.
+- `9abbbad0`: the server asks again until the client's new address is validated.
+- `70daf2e5`: a reset that keeps its data waits for flow control credit for it.
+- `4cfc2ea9`: the final size of a reset stream never shrinks.
+- `91089d0f` (smaller version): RETIRE_CONNECTION_ID frames waiting for an ACK are limited to 32.
+- `22153b8f`: on macOS an answer leaves from the IPv4 address the client sent to.
+- `eb5c8394`: a stream that arrived whole is read to its end although the connection closed.
+- `6dfb89eb` (one datagram per packet, as before): control frames and retransmissions go before datagrams.
+- `e77e8b7a` (smaller version): a packet leaves room for the largest stream reset frame, 33 bytes.
+
 
 [![Documentation](https://img.shields.io/badge/docs-quic--go.net-red?style=flat)](https://quic-go.net/docs/)
 [![PkgGoDev](https://pkg.go.dev/badge/github.com/quic-go/quic-go)](https://pkg.go.dev/github.com/quic-go/quic-go)
