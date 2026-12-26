@@ -121,6 +121,9 @@ type sentPacketHandler struct {
 
 	ignorePacketsBelow func(protocol.PacketNumber)
 
+	blackHole   mtuBlackHole
+	onBlackHole func(now monotime.Time)
+
 	ackedPackets []packetWithPacketNumber // to avoid allocations in detectAndRemoveAckedPackets
 
 	bytesInFlight protocol.ByteCount
@@ -200,6 +203,7 @@ func NewSentPacketHandler(
 		useBBR:             cc.BBR,
 		noPacing:           cc.NoPacing,
 		ignorePacketsBelow: ignorePacketsBelow,
+		blackHole:          newMTUBlackHole(),
 		perspective:        pers,
 		qlogger:            qlogger,
 		logger:             logger,
@@ -585,6 +589,16 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 	// new acked packets can advance largestAcked or update the RTT,
 	// and a larger time threshold moves the loss deadline
 	if len(ackedPackets) > 0 || timeThresholdIncreased {
+		// The losses are judged against what arrived.
+		for _, p := range ackedPackets {
+			switch {
+			case p.EncryptionLevel != protocol.Encryption1RTT || p.isPathProbePacket:
+			case p.IsPathMTUProbePacket:
+				h.blackHole.ProbeAcked(p.PacketNumber, p.Length)
+			default:
+				h.blackHole.Acked(p.PacketNumber, p.Length)
+			}
+		}
 		h.detectLostPackets(rcvTime, encLevel)
 		if encLevel == protocol.Encryption1RTT {
 			h.detectLostPathProbes(rcvTime)
@@ -600,6 +614,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 			h.qlogMetricsUpdated()
 		}
 		if timeThresholdIncreased {
+			h.checkBlackHole(rcvTime)
 			h.setLossDetectionTimer(rcvTime)
 		}
 		return false, nil
@@ -623,6 +638,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 	}
 
 	h.flushCongestionEvent(priorInFlight, rcvTime)
+	h.checkBlackHole(rcvTime)
 
 	// After this point, we must not use ackedPackets any longer!
 	// We've already returned the buffers.
@@ -1046,6 +1062,10 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 			if p.Outstanding() && space == protocol.PacketNumberSpaceAppData {
 				h.lostPackets.Add(pn, p.SendTime)
 			}
+			if encLevel == protocol.Encryption1RTT && !p.IsPathMTUProbePacket && !p.isPathProbePacket {
+				last := h.blackHole.burstLatest
+				h.blackHole.Lost(pn, p.Length, pn == last+1 || h.hist.Difference(pn, last) == 1)
+			}
 			h.hist.DeclareLost(pn)
 			if !p.isPathProbePacket && p.IsAckEliciting() {
 				h.traceLost(pn, p, why, now, distance, lossDelay)
@@ -1101,6 +1121,7 @@ func (h *sentPacketHandler) OnLossDetectionTimeout(now monotime.Time) error {
 		priorInFlight := h.bytesInFlight
 		h.detectLostPackets(now, encLevel)
 		h.flushCongestionEvent(priorInFlight, now)
+		h.checkBlackHole(now)
 		return nil
 	}
 
@@ -1247,6 +1268,17 @@ func (h *sentPacketHandler) SetMaxDatagramSize(s protocol.ByteCount) {
 	h.congestion.SetMaxDatagramSize(s)
 }
 
+// SetOnBlackHole sets what is called once the path stopped carrying packets
+// larger than protocol.MinInitialPacketSize (mtuBlackHole): from then on
+// they must be no larger than that.
+func (h *sentPacketHandler) SetOnBlackHole(f func(now monotime.Time)) { h.onBlackHole = f }
+
+func (h *sentPacketHandler) checkBlackHole(now monotime.Time) {
+	if h.blackHole.Detected() && h.onBlackHole != nil {
+		h.onBlackHole(now)
+	}
+}
+
 func (h *sentPacketHandler) isAmplificationLimited() bool {
 	if h.peerAddressValidated {
 		return false
@@ -1352,6 +1384,7 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	for pn := range h.hist.PathProbes() {
 		h.hist.RemovePathProbe(pn)
 	}
+	h.blackHole = newMTUBlackHole()
 	h.newCongestionController(initialMaxDatagramSize)
 	h.qlogRecoveryParametersSet(true)
 	h.setLossDetectionTimer(now)

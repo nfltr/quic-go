@@ -639,6 +639,42 @@ func (c *MockSentPacketHandlerSetMaxDatagramSizeCall) DoAndReturn(f func(protoco
 	return c
 }
 
+// SetOnBlackHole mocks base method.
+func (m *MockSentPacketHandler) SetOnBlackHole(arg0 func(monotime.Time)) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetOnBlackHole", arg0)
+}
+
+// SetOnBlackHole indicates an expected call of SetOnBlackHole.
+func (mr *MockSentPacketHandlerMockRecorder) SetOnBlackHole(arg0 any) *MockSentPacketHandlerSetOnBlackHoleCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetOnBlackHole", reflect.TypeOf((*MockSentPacketHandler)(nil).SetOnBlackHole), arg0)
+	return &MockSentPacketHandlerSetOnBlackHoleCall{Call: call}
+}
+
+// MockSentPacketHandlerSetOnBlackHoleCall wrap *gomock.Call
+type MockSentPacketHandlerSetOnBlackHoleCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockSentPacketHandlerSetOnBlackHoleCall) Return() *MockSentPacketHandlerSetOnBlackHoleCall {
+	c.Call = c.Call.Return()
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockSentPacketHandlerSetOnBlackHoleCall) Do(f func(func(monotime.Time))) *MockSentPacketHandlerSetOnBlackHoleCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockSentPacketHandlerSetOnBlackHoleCall) DoAndReturn(f func(func(monotime.Time))) *MockSentPacketHandlerSetOnBlackHoleCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // SetPacketThreshold mocks base method.
 func (m *MockSentPacketHandler) SetPacketThreshold(arg0 protocol.PacketNumber) {
 	m.ctrl.T.Helper()

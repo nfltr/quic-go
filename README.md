@@ -81,6 +81,12 @@ to 8952, 0: 1452), and the Transport's buffer sizes, `DisableGSO`,
 packets and those of connections sending them take jumbo buffers of 8952
 bytes of their own, for 9000-byte MTU paths, so the default buffers stay
 1452; a Config sending more than its Transport reads is refused).
+A path that stops carrying large packets in the middle of a connection (a
+route change, a tunnel on the way) no longer stops it for good: probe
+timeout packets are at most 1200 bytes, so they arrive, and more than three
+loss bursts of large packets alone put the connection back to 1200 bytes, the
+search for more starting again after a minute (RFC 9000 14.3, RFC 8899 4.3;
+quinn's black hole detector).
 `master` mirrors upstream.
 
 Fixes taken from later upstream commits, each with its test:

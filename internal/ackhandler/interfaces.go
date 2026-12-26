@@ -24,6 +24,7 @@ type SentPacketHandler interface {
 	// It is used for pacing packets.
 	TimeUntilSend() monotime.Time
 	SetMaxDatagramSize(count protocol.ByteCount)
+	SetOnBlackHole(func(now monotime.Time))
 
 	// only to be called once the handshake is complete
 	QueueProbePacket(protocol.PacketNumberSpace) bool /* was a packet queued */

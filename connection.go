@@ -332,6 +332,7 @@ var newConnection = func(
 		s.logger,
 		ackhandler.Congestion{BBR: s.config.CongestionControl == CongestionControlBBR, NoPacing: s.config.DisablePacing},
 	)
+	s.sentPacketHandler.SetOnBlackHole(s.onMTUBlackHole)
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	statelessResetToken := statelessResetter.GetStatelessResetToken(srcConnID)
 	params := &wire.TransportParameters{
@@ -477,6 +478,7 @@ var newClientConnection = func(
 		s.logger,
 		ackhandler.Congestion{BBR: s.config.CongestionControl == CongestionControlBBR, NoPacing: s.config.DisablePacing},
 	)
+	s.sentPacketHandler.SetOnBlackHole(s.onMTUBlackHole)
 	s.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(s.config.initialPacketSize())))
 	oneRTTStream := newCryptoStream()
 	params := &wire.TransportParameters{
@@ -2830,6 +2832,29 @@ func (c *Conn) maybeSendAckOnlyPacket(now monotime.Time) error {
 	return nil
 }
 
+// blackHoleCooldown is how long after the path stopped carrying large
+// packets the search for a larger path MTU starts again (as quinn's
+// black_hole_cooldown).
+const blackHoleCooldown = time.Minute
+
+// onMTUBlackHole: the path no longer carries packets of the size in use.
+// Go on with the size every QUIC path carries (RFC 9000 section 14.3).
+func (c *Conn) onMTUBlackHole(now monotime.Time) {
+	if c.mtuDiscoverer == nil {
+		return
+	}
+	c.logger.Debugf("Path MTU black hole: from %d to %d bytes", c.mtuDiscoverer.CurrentSize(), protocol.MinInitialPacketSize)
+	c.mtuDiscoverer.Reset(protocol.MinInitialPacketSize, c.maxMTU())
+	if !c.config.DisablePathMTUDiscovery && c.conn.capabilities().DF {
+		c.mtuDiscoverer.Start(now.Add(blackHoleCooldown))
+	}
+	c.maxPayloadSizeEstimate.Store(uint32(estimateMaxPayloadSize(protocol.MinInitialPacketSize)))
+	c.sentPacketHandler.SetMaxDatagramSize(protocol.MinInitialPacketSize)
+	if c.qlogger != nil {
+		c.qlogger.RecordEvent(qlog.MTUUpdated{Value: protocol.MinInitialPacketSize})
+	}
+}
+
 func (c *Conn) sendProbePacket(sendMode ackhandler.SendMode, now monotime.Time) error {
 	var encLevel protocol.EncryptionLevel
 	//nolint:exhaustive // We only need to handle the PTO send modes here.
@@ -2843,6 +2868,13 @@ func (c *Conn) sendProbePacket(sendMode ackhandler.SendMode, now monotime.Time) 
 	default:
 		return fmt.Errorf("connection BUG: unexpected send mode: %d", sendMode)
 	}
+	maxSize := c.maxPacketSize()
+	if encLevel == protocol.Encryption1RTT {
+		// A probe must arrive also if the path MTU got smaller: its ACK
+		// is what shows that only the large packets are lost (as quinn's
+		// loss probes).
+		maxSize = min(maxSize, protocol.MinInitialPacketSize)
+	}
 	// Queue probe packets until we actually send out a packet,
 	// or until there are no more packets to queue.
 	var packet *coalescedPacket
@@ -2851,14 +2883,14 @@ func (c *Conn) sendProbePacket(sendMode ackhandler.SendMode, now monotime.Time) 
 			break
 		}
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(encLevel, c.maxPacketSize(), false, now, c.version)
+		packet, err = c.packer.PackPTOProbePacket(encLevel, maxSize, false, now, c.version)
 		if err != nil {
 			return err
 		}
 	}
 	if packet == nil {
 		var err error
-		packet, err = c.packer.PackPTOProbePacket(encLevel, c.maxPacketSize(), true, now, c.version)
+		packet, err = c.packer.PackPTOProbePacket(encLevel, maxSize, true, now, c.version)
 		if err != nil {
 			return err
 		}
