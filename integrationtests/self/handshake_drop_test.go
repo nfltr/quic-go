@@ -335,19 +335,32 @@ func TestHandshakePacketBuffering(t *testing.T) {
 
 		clientAddr := &net.UDPAddr{IP: net.ParseIP("1.0.0.1"), Port: 9001}
 		serverAddr := &net.UDPAddr{IP: net.ParseIP("1.0.0.2"), Port: 9002}
-		var droppedFirst atomic.Bool
+		// Drop the datagram carrying the ServerHello. Its X25519MLKEM768 key share fills the
+		// datagram, so the server sends its Handshake packets in a separate datagram.
+		// They reach the client before it can derive the Handshake keys, so it buffers them.
+		//
+		// The ClientHello spans two datagrams, so the server might send an ACK-only Initial
+		// before the ServerHello. Therefore, drop all Initials until a Handshake datagram passes.
+		//
+		// On its probe timeout the server sends the ServerHello twice, and then no longer takes an
+		// RTT sample from an ACK for the first copy only. Both arrive at the same moment, so the
+		// client might acknowledge that one alone. Therefore, drop the first copy as well.
+		var handshakeDelivered, droppedFirstCopy atomic.Bool
 		n := &simnet.Simnet{
 			Router: &directionAwareDroppingRouter{
 				ClientAddr: clientAddr,
 				ServerAddr: serverAddr,
 				Drop: func(d direction, p simnet.Packet) bool {
-					if droppedFirst.Load() {
+					if d != directionToClient {
 						return false
 					}
-					if d == directionToClient && containsPacketType(p.Data, protocol.PacketTypeInitial) {
-						droppedFirst.Store(true)
+					if handshakeDelivered.Load() {
+						return containsPacketType(p.Data, protocol.PacketTypeInitial) && droppedFirstCopy.CompareAndSwap(false, true)
+					}
+					if containsPacketType(p.Data, protocol.PacketTypeInitial) {
 						return true
 					}
+					handshakeDelivered.Store(true)
 					return false
 				},
 			},
