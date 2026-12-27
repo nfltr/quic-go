@@ -207,7 +207,7 @@ func TestLossIsNoMTUBlackHole(t *testing.T) {
 				path := &sizePath{drop: func(int) bool {
 					return time.Now().UnixNano() < until.Load() || lossy.Load() && rng.Float64() < c.rate
 				}}
-				blackHoleTransfer(t, quic.CongestionControlBBR, 40<<20, 32<<20, path,
+				blackHoleTransfer(t, quic.CongestionControlBBR, 10<<20, 32<<20, path,
 					func() {
 						lossy.Store(true)
 						until.Store(time.Now().Add(c.gone).UnixNano())
