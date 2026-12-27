@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nfltr/quic-go"
@@ -303,47 +304,54 @@ func TestClosedConnectionsInAcceptQueue(t *testing.T) {
 }
 
 func TestServerAcceptQueueOverflow(t *testing.T) {
-	server, err := quic.Listen(newUDPConnLocalhost(t), getTLSConfig(), getQuicConfig(nil))
-	require.NoError(t, err)
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 0)
+		defer closeFn(t)
 
-	dialer := &quic.Transport{Conn: newUDPConnLocalhost(t)}
-	defer dialer.Close()
+		tr := &quic.Transport{Conn: serverPacketConn}
+		defer tr.Close()
+		server, err := tr.Listen(getTLSConfig(), getQuicConfig(nil))
+		require.NoError(t, err)
+		defer server.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	// fill up the accept queue
-	for range protocol.MaxAcceptQueueSize {
+		dialer := &quic.Transport{Conn: clientPacketConn}
+		defer dialer.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		// fill up the accept queue
+		for range protocol.MaxAcceptQueueSize {
+			conn, err := dialer.Dial(ctx, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
+			require.NoError(t, err)
+			defer conn.CloseWithError(0, "")
+		}
+		synctest.Wait() // wait for connections to be queued
+
+		// next connection should be rejected
 		conn, err := dialer.Dial(ctx, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
 		require.NoError(t, err)
-		defer conn.CloseWithError(0, "")
-	}
-	time.Sleep(scaleDuration(25 * time.Millisecond)) // wait for connections to be queued
+		_, err = conn.AcceptStream(ctx)
+		var transportErr *quic.TransportError
+		require.ErrorAs(t, err, &transportErr)
+		require.Equal(t, quic.ConnectionRefused, transportErr.ErrorCode)
 
-	// next connection should be rejected
-	conn, err := dialer.Dial(ctx, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
-	require.NoError(t, err)
-	_, err = conn.AcceptStream(ctx)
-	var transportErr *quic.TransportError
-	require.ErrorAs(t, err, &transportErr)
-	require.Equal(t, quic.ConnectionRefused, transportErr.ErrorCode)
+		// accept one connection to free up a spot
+		_, err = server.Accept(ctx)
+		require.NoError(t, err)
 
-	// accept one connection to free up a spot
-	_, err = server.Accept(ctx)
-	require.NoError(t, err)
+		// should be able to dial again
+		conn2, err := dialer.Dial(ctx, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
+		require.NoError(t, err)
+		defer conn2.CloseWithError(0, "")
+		synctest.Wait()
 
-	// should be able to dial again
-	conn2, err := dialer.Dial(ctx, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
-	require.NoError(t, err)
-	defer conn2.CloseWithError(0, "")
-	time.Sleep(scaleDuration(25 * time.Millisecond))
-
-	// but next connection should be rejected again
-	conn3, err := dialer.Dial(ctx, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
-	require.NoError(t, err)
-	_, err = conn3.AcceptStream(ctx)
-	require.ErrorAs(t, err, &transportErr)
-	require.Equal(t, quic.ConnectionRefused, transportErr.ErrorCode)
+		// but next connection should be rejected again
+		conn3, err := dialer.Dial(ctx, server.Addr(), getTLSClientConfig(), getQuicConfig(nil))
+		require.NoError(t, err)
+		_, err = conn3.AcceptStream(ctx)
+		require.ErrorAs(t, err, &transportErr)
+		require.Equal(t, quic.ConnectionRefused, transportErr.ErrorCode)
+	})
 }
 
 func TestHandshakeCloseListener(t *testing.T) {
