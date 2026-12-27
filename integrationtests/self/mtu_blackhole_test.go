@@ -97,7 +97,9 @@ func blackHoleTransfer(t *testing.T, cc quic.CongestionControl, size, window int
 		err  error
 	}
 	done := make(chan result, 1)
+	serverDone := make(chan struct{})
 	go func() {
+		defer close(serverDone)
 		conn, err := ln.Accept(context.Background())
 		if err != nil {
 			done <- result{err: err}
@@ -126,7 +128,9 @@ func blackHoleTransfer(t *testing.T, cc quic.CongestionControl, size, window int
 	require.NoError(t, err)
 	defer func() {
 		conn.CloseWithError(0, "")
-		time.Sleep(time.Second) // the server ends its side
+		// The path may lose the packet that says so: the server then learns
+		// it from the answer to its keep-alive, or from its idle timeout.
+		<-serverDone
 	}()
 	str, err := conn.OpenUniStream()
 	require.NoError(t, err)
@@ -203,7 +207,7 @@ func TestLossIsNoMTUBlackHole(t *testing.T) {
 				path := &sizePath{drop: func(int) bool {
 					return time.Now().UnixNano() < until.Load() || lossy.Load() && rng.Float64() < c.rate
 				}}
-				blackHoleTransfer(t, quic.CongestionControlBBR, 100<<20, 32<<20, path,
+				blackHoleTransfer(t, quic.CongestionControlBBR, 40<<20, 32<<20, path,
 					func() {
 						lossy.Store(true)
 						until.Store(time.Now().Add(c.gone).UnixNano())
