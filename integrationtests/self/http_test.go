@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -54,6 +55,11 @@ func randomString(length int) string {
 
 func startHTTPServer(t *testing.T, mux *http.ServeMux, opts ...func(*http3.Server)) (port int) {
 	t.Helper()
+	return startHTTPServerOn(t, newUDPConnLocalhost(t), mux, opts...)
+}
+
+func startHTTPServerOn(t *testing.T, conn net.PacketConn, mux *http.ServeMux, opts ...func(*http3.Server)) (port int) {
+	t.Helper()
 	server := &http3.Server{
 		Handler:    mux,
 		TLSConfig:  getTLSConfig(),
@@ -63,7 +69,6 @@ func startHTTPServer(t *testing.T, mux *http.ServeMux, opts ...func(*http3.Serve
 		opt(server)
 	}
 
-	conn := newUDPConnLocalhost(t)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -90,7 +95,9 @@ func newHTTP3Client(t *testing.T, opts ...func(*http3.Transport)) *http.Client {
 	for _, opt := range opts {
 		opt(tr)
 	}
-	addDialCallback(t, tr)
+	if tr.Dial == nil {
+		addDialCallback(t, tr)
+	}
 	t.Cleanup(func() { tr.Close() })
 	return &http.Client{Transport: tr}
 }
@@ -586,44 +593,47 @@ func TestHTTPDifferentOrigins(t *testing.T) {
 }
 
 func TestHTTPServerIdleTimeout(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/hello", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "Hello, World!\n")
+	synctest.Test(t, func(t *testing.T) {
+		n := newTestNetwork(t)
+		mux := http.NewServeMux()
+		mux.HandleFunc("/hello", func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "Hello, World!\n")
+		})
+		const idleTimeout = 10 * time.Millisecond
+		port := startHTTPServerOn(t, n.NewConn(), mux, func(s *http3.Server) { s.IdleTimeout = idleTimeout })
+
+		connChan := make(chan *quic.Conn, 1)
+		tr := &http3.Transport{
+			TLSClientConfig: getTLSClientConfigWithoutServerName(),
+			Dial: func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				conn, err := n.DialEarly(ctx, addr, tlsCfg, cfg)
+				connChan <- conn
+				return conn, err
+			},
+		}
+		t.Cleanup(func() { tr.Close() })
+		cl := &http.Client{Transport: tr}
+
+		resp, err := cl.Get(fmt.Sprintf("https://localhost:%d/hello", port))
+		require.NoError(t, err)
+		// Wait for the server to close the request stream and start the idle timer.
+		_, err = io.Copy(io.Discard, resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+
+		var conn *quic.Conn
+		select {
+		case conn = <-connChan:
+		case <-time.After(time.Second):
+			t.Fatal("connection was not opened")
+		}
+
+		select {
+		case <-time.After(3 * idleTimeout):
+			t.Fatal("connection was not closed")
+		case <-conn.Context().Done():
+		}
 	})
-	idleTimeout := scaleDuration(10 * time.Millisecond)
-	port := startHTTPServer(t, mux, func(s *http3.Server) { s.IdleTimeout = idleTimeout })
-
-	connChan := make(chan *quic.Conn, 1)
-	tr := &http3.Transport{
-		TLSClientConfig: getTLSClientConfigWithoutServerName(),
-		Dial: func(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
-			conn, err := quic.DialAddrEarly(ctx, addr, tlsCfg, cfg)
-			connChan <- conn
-			return conn, err
-		},
-	}
-	t.Cleanup(func() { tr.Close() })
-	cl := &http.Client{Transport: tr}
-
-	resp, err := cl.Get(fmt.Sprintf("https://localhost:%d/hello", port))
-	require.NoError(t, err)
-	// Wait for the server to close the request stream and start the idle timer.
-	_, err = io.Copy(io.Discard, resp.Body)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-
-	var conn *quic.Conn
-	select {
-	case conn = <-connChan:
-	case <-time.After(time.Second):
-		t.Fatal("connection was not opened")
-	}
-
-	select {
-	case <-time.After(3 * idleTimeout):
-		t.Fatal("connection was not closed")
-	case <-conn.Context().Done():
-	}
 }
 
 func TestHTTPReestablishConnectionAfterDialError(t *testing.T) {
@@ -656,58 +666,68 @@ func TestHTTPReestablishConnectionAfterDialError(t *testing.T) {
 }
 
 func TestHTTPClientRequestContextCancellation(t *testing.T) {
-	mux := http.NewServeMux()
-	port := startHTTPServer(t, mux)
-	cl := newHTTP3Client(t)
-
 	t.Run("before response", func(t *testing.T) {
-		mux.HandleFunc("/cancel-before", func(w http.ResponseWriter, r *http.Request) {
-			<-r.Context().Done()
-		})
+		synctest.Test(t, func(t *testing.T) {
+			n := newTestNetwork(t)
+			mux := http.NewServeMux()
+			port := startHTTPServerOn(t, n.NewConn(), mux)
+			cl := newHTTP3Client(t, func(tr *http3.Transport) { tr.Dial = n.DialEarly })
 
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://localhost:%d/cancel-before", port), nil)
-		require.NoError(t, err)
-		_, err = cl.Do(req)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+			mux.HandleFunc("/cancel-before", func(w http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://localhost:%d/cancel-before", port), nil)
+			require.NoError(t, err)
+			_, err = cl.Do(req)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		})
 	})
 
 	t.Run("after response", func(t *testing.T) {
-		errChan := make(chan error, 1)
-		mux.HandleFunc("/cancel-after", func(w http.ResponseWriter, r *http.Request) {
-			// TODO(#4508): check for request context cancellations
-			for {
-				if _, err := io.WriteString(w, "foobar"); err != nil {
-					errChan <- err
-					return
+		synctest.Test(t, func(t *testing.T) {
+			n := newTestNetwork(t)
+			mux := http.NewServeMux()
+			port := startHTTPServerOn(t, n.NewConn(), mux)
+			cl := newHTTP3Client(t, func(tr *http3.Transport) { tr.Dial = n.DialEarly })
+
+			errChan := make(chan error, 1)
+			mux.HandleFunc("/cancel-after", func(w http.ResponseWriter, r *http.Request) {
+				// TODO(#4508): check for request context cancellations
+				for {
+					if _, err := io.WriteString(w, "foobar"); err != nil {
+						errChan <- err
+						return
+					}
 				}
+			})
+
+			ctx, cancel := context.WithCancel(context.Background())
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://localhost:%d/cancel-after", port), nil)
+			require.NoError(t, err)
+			resp, err := cl.Do(req)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			cancel()
+
+			select {
+			case err := <-errChan:
+				var http3Err *http3.Error
+				require.ErrorAs(t, err, &http3Err)
+				require.Equal(t, http3.ErrCodeRequestCanceled, http3Err.ErrorCode)
+				require.True(t, http3Err.Remote)
+			case <-time.After(time.Second):
+				t.Fatal("handler was not called")
 			}
-		})
 
-		ctx, cancel := context.WithCancel(context.Background())
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://localhost:%d/cancel-after", port), nil)
-		require.NoError(t, err)
-		resp, err := cl.Do(req)
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, resp.StatusCode)
-		cancel()
-
-		select {
-		case err := <-errChan:
+			_, err = resp.Body.Read([]byte{0})
 			var http3Err *http3.Error
 			require.ErrorAs(t, err, &http3Err)
 			require.Equal(t, http3.ErrCodeRequestCanceled, http3Err.ErrorCode)
-			require.True(t, http3Err.Remote)
-		case <-time.After(time.Second):
-			t.Fatal("handler was not called")
-		}
-
-		_, err = resp.Body.Read([]byte{0})
-		var http3Err *http3.Error
-		require.ErrorAs(t, err, &http3Err)
-		require.Equal(t, http3.ErrCodeRequestCanceled, http3Err.ErrorCode)
-		require.False(t, http3Err.Remote)
+			require.False(t, http3Err.Remote)
+		})
 	})
 }
 
