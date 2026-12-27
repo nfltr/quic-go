@@ -1,6 +1,10 @@
 package ackhandler
 
-import "github.com/nfltr/quic-go/internal/protocol"
+import (
+	"slices"
+
+	"github.com/nfltr/quic-go/internal/protocol"
+)
 
 // blackHoleThreshold is how many suspicious loss bursts a path may have
 // before it counts as one that stopped carrying large packets.
@@ -15,71 +19,72 @@ const blackHoleThreshold = 3
 //
 // Packets lost next to each other are one burst, most likely lost for one
 // reason. A burst is suspicious if it holds no packet of the minimum size or
-// smaller, and none smaller than one acknowledged and sent later: a smaller
-// path MTU would explain all of it. More than blackHoleThreshold suspicious
-// bursts are a black hole.
+// smaller, and every packet sent after it that arrived is smaller than all of
+// it: a smaller path MTU would explain that. More than blackHoleThreshold
+// suspicious bursts are a black hole.
 //
-// Unlike quinn, a packet number that was never sent does not end a burst
-// (the caller knows): otherwise one outage of a few thousand packets is
-// several bursts, and the probes lost with it are bursts of their own.
+// Two things differ from quinn. A packet number that was never sent does not
+// end a burst (the caller knows): otherwise one outage of a few thousand
+// packets is several bursts, and the probes lost with it are bursts of their
+// own. And it knows the largest packet that arrived after each burst, not only
+// after the last one: an ACK often reports several bursts at once, and packets
+// a few bytes smaller than the largest before them then prove just as well that
+// the path carries them.
 type mtuBlackHole struct {
-	suspicious []protocol.ByteCount // the smallest packet of each suspicious burst
+	suspicious []sizedPacket // the last packet number and smallest size of each suspicious burst
 
-	// The burst being collected; burstSmallest is 0 if there is none.
-	burstLatest   protocol.PacketNumber
-	burstSmallest protocol.ByteCount
+	// The burst being collected; its size is 0 if there is none.
+	burst sizedPacket
 
-	// ackedSize is the size of the largest packet acknowledged that was sent
-	// after every suspicious burst, at least protocol.MinInitialPacketSize;
-	// ackedLatest is the packet that showed it.
-	ackedSize   protocol.ByteCount
-	ackedLatest protocol.PacketNumber
+	// acked holds the packets acknowledged that no later one of the same size
+	// or larger outdoes: packet numbers ascend, sizes descend. Packets of the
+	// minimum size or smaller are left out, so there are few.
+	acked []sizedPacket
 }
 
-func newMTUBlackHole() mtuBlackHole {
-	return mtuBlackHole{
-		ackedSize:   protocol.MinInitialPacketSize,
-		ackedLatest: protocol.InvalidPacketNumber,
-	}
+type sizedPacket struct {
+	pn   protocol.PacketNumber
+	size protocol.ByteCount
 }
 
-// ProbeAcked: a path MTU probe arrived. It is larger than all packets
-// before it, so no earlier loss was one of size.
-func (b *mtuBlackHole) ProbeAcked(pn protocol.PacketNumber, size protocol.ByteCount) {
-	b.suspicious = b.suspicious[:0]
-	b.ackedSize = size
-	b.ackedLatest = pn
-}
-
+// Acked: a packet arrived, be it a path MTU probe or not.
 func (b *mtuBlackHole) Acked(pn protocol.PacketNumber, size protocol.ByteCount) {
-	switch {
-	case size < b.ackedSize:
-	case size == b.ackedSize:
-		b.ackedLatest = max(b.ackedLatest, pn)
-	default:
-		b.ackedSize = size
-		b.ackedLatest = pn
-		n := 0
-		for _, smallest := range b.suspicious {
-			if smallest > size {
-				b.suspicious[n] = smallest
-				n++
-			}
-		}
-		b.suspicious = b.suspicious[:n]
+	if size <= protocol.MinInitialPacketSize {
+		return
 	}
+	p := sizedPacket{pn: pn, size: size}
+	b.suspicious = slices.DeleteFunc(b.suspicious, func(burst sizedPacket) bool { return p.clears(burst) })
+
+	next := len(b.acked) // the first one sent after p
+	for next > 0 && b.acked[next-1].pn > pn {
+		next--
+	}
+	if next < len(b.acked) && b.acked[next].size >= size {
+		return
+	}
+	first := next // the first one p outdoes
+	for first > 0 && b.acked[first-1].size <= size {
+		first--
+	}
+	b.acked = slices.Replace(b.acked, first, next, p)
+}
+
+// clears says if p, which arrived, shows that the size of its packets is not
+// why the burst was lost.
+func (p sizedPacket) clears(burst sizedPacket) bool {
+	return p.pn > burst.pn && p.size >= burst.size
 }
 
 // Lost is called in ascending packet number order, for every lost packet
 // that is no MTU probe. next says that no packet was sent between the one
 // Lost was last called with and this one.
 func (b *mtuBlackHole) Lost(pn protocol.PacketNumber, size protocol.ByteCount, next bool) {
-	if b.burstSmallest != 0 && !next {
+	if b.burst.size != 0 && !next {
 		b.endBurst()
 	}
-	b.burstLatest = pn
-	if b.burstSmallest == 0 || size < b.burstSmallest {
-		b.burstSmallest = size
+	b.burst.pn = pn
+	if b.burst.size == 0 || size < b.burst.size {
+		b.burst.size = size
 	}
 }
 
@@ -90,22 +95,20 @@ func (b *mtuBlackHole) Detected() bool {
 	if len(b.suspicious) <= blackHoleThreshold {
 		return false
 	}
-	*b = newMTUBlackHole()
+	*b = mtuBlackHole{}
 	return true
 }
 
 func (b *mtuBlackHole) endBurst() {
-	latest, smallest := b.burstLatest, b.burstSmallest
-	b.burstSmallest = 0
-	if smallest <= protocol.MinInitialPacketSize || latest < b.ackedLatest && smallest <= b.ackedSize {
+	burst := b.burst
+	b.burst.size = 0 // Lost still needs the packet number
+	if burst.size <= protocol.MinInitialPacketSize || len(b.suspicious) > blackHoleThreshold {
 		return
 	}
-	// What was acknowledged was sent before this burst: it no longer says
-	// that the path carries that size.
-	if latest > b.ackedLatest {
-		b.ackedSize = protocol.MinInitialPacketSize
+	for _, p := range b.acked {
+		if p.clears(burst) {
+			return
+		}
 	}
-	if len(b.suspicious) <= blackHoleThreshold {
-		b.suspicious = append(b.suspicious, smallest)
-	}
+	b.suspicious = append(b.suspicious, burst)
 }

@@ -1,6 +1,8 @@
 package ackhandler
 
 import (
+	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -31,7 +33,7 @@ func TestMTUBlackHoleDetector(t *testing.T) {
 	}
 
 	t.Run("larger than what arrives", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		b.Acked(100, 1300)
 		next := lose(&b, 0, bursts-1, 1400)
 		require.False(t, b.Detected())
@@ -41,34 +43,34 @@ func TestMTUBlackHoleDetector(t *testing.T) {
 	})
 
 	t.Run("a larger one sent later arrived", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		b.Acked(100, 1500)
 		lose(&b, 0, bursts, 1400)
 		require.False(t, b.Detected())
 	})
 
 	t.Run("a larger one sent earlier arrived", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		b.Acked(0, 1500)
 		lose(&b, 1, bursts, 1400)
 		require.True(t, b.Detected())
 	})
 
 	t.Run("a burst counts by its smallest packet", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		b.Acked(100, 1400)
 		lose(&b, 0, bursts, 1500, 1300)
 		require.False(t, b.Detected())
 	})
 
 	t.Run("a burst with a packet of the minimum size", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		lose(&b, 0, bursts, 1500, protocol.MinInitialPacketSize)
 		require.False(t, b.Detected())
 	})
 
 	t.Run("a burst counts once", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		next := lose(&b, 0, bursts-1, 1500, 1500, 1500)
 		require.False(t, b.Detected())
 		lose(&b, next, 1, 1500)
@@ -76,7 +78,7 @@ func TestMTUBlackHoleDetector(t *testing.T) {
 	})
 
 	t.Run("other losses between", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		b.Acked(100, 1400)
 		for i := range bursts {
 			lose(&b, pn(4*i), 1, 1500)
@@ -86,7 +88,7 @@ func TestMTUBlackHoleDetector(t *testing.T) {
 	})
 
 	t.Run("full size arrives between bulk losses", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		b.Acked(0, 1400)
 		b.Acked(100, 1400)
 		next := lose(&b, 1, bursts, 1400)
@@ -97,7 +99,7 @@ func TestMTUBlackHoleDetector(t *testing.T) {
 	})
 
 	t.Run("what arrives later clears", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		next := lose(&b, 0, bursts-1, 1400)
 		require.False(t, b.Detected())
 		b.Acked(next, 1400)
@@ -105,11 +107,33 @@ func TestMTUBlackHoleDetector(t *testing.T) {
 		require.False(t, b.Detected())
 	})
 
+	t.Run("a little smaller than an earlier one", func(t *testing.T) {
+		b := mtuBlackHole{}
+		b.Acked(0, 1452)
+		// One ACK reports all of these, and four losses between them.
+		for i := range pn(bursts + 1) {
+			b.Acked(2*i+2, 1440)
+		}
+		lose(&b, 1, bursts, 1440)
+		require.False(t, b.Detected())
+		lose(&b, 2*bursts+3, bursts, 1440)
+		require.True(t, b.Detected(), "nothing sent after these arrived")
+	})
+
+	t.Run("sent before the loss, acknowledged after it", func(t *testing.T) {
+		b := mtuBlackHole{}
+		lose(&b, 10, bursts-1, 1400)
+		require.False(t, b.Detected())
+		b.Acked(5, 1400)
+		lose(&b, 20, 1, 1400)
+		require.True(t, b.Detected())
+	})
+
 	t.Run("an MTU probe that arrives clears", func(t *testing.T) {
-		b := newMTUBlackHole()
+		b := mtuBlackHole{}
 		next := lose(&b, 0, bursts-1, 1400)
 		require.False(t, b.Detected())
-		b.ProbeAcked(next, 1450)
+		b.Acked(next, 1450)
 		lose(&b, next+1, 1, 1400)
 		require.False(t, b.Detected())
 	})
@@ -159,4 +183,43 @@ func TestSentPacketHandlerMTUBlackHole(t *testing.T) {
 			require.Equal(t, c.want, calls)
 		})
 	}
+}
+
+// TestMTUBlackHoleDetectorRandom checks the detector, whatever the order of
+// ACKs, against its rule applied to a list of all that arrived.
+func TestMTUBlackHoleDetectorRandom(t *testing.T) {
+	const numPackets = 60
+	rng := rand.New(rand.NewPCG(1, 2))
+	detected := 0
+	for range 20_000 {
+		var b mtuBlackHole
+		var arrived, bursts []sizedPacket
+		sizes := make([]protocol.ByteCount, numPackets)
+		for i := range sizes {
+			sizes[i] = protocol.ByteCount(1190 + 5*rng.IntN(20))
+		}
+		for _, i := range rng.Perm(numPackets) {
+			p := sizedPacket{pn: protocol.PacketNumber(i), size: sizes[i]}
+			if rng.IntN(4) != 0 {
+				b.Acked(p.pn, p.size)
+				arrived = append(arrived, p)
+				continue
+			}
+			b.Lost(p.pn, p.size, false)
+			bursts = append(bursts, p)
+			want := 0
+			for _, burst := range bursts {
+				if burst.size > protocol.MinInitialPacketSize &&
+					!slices.ContainsFunc(arrived, func(p sizedPacket) bool { return p.pn > burst.pn && p.size >= burst.size }) {
+					want++
+				}
+			}
+			require.Equal(t, want > blackHoleThreshold, b.Detected())
+			if want > blackHoleThreshold {
+				detected++
+				break
+			}
+		}
+	}
+	require.NotZero(t, detected)
 }

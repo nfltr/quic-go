@@ -203,7 +203,6 @@ func NewSentPacketHandler(
 		useBBR:             cc.BBR,
 		noPacing:           cc.NoPacing,
 		ignorePacketsBelow: ignorePacketsBelow,
-		blackHole:          newMTUBlackHole(),
 		perspective:        pers,
 		qlogger:            qlogger,
 		logger:             logger,
@@ -594,11 +593,7 @@ func (h *sentPacketHandler) ReceivedAck(ack *wire.AckFrame, encLevel protocol.En
 	if len(ackedPackets) > 0 || timeThresholdIncreased {
 		// The losses are judged against what arrived.
 		for _, p := range ackedPackets {
-			switch {
-			case p.EncryptionLevel != protocol.Encryption1RTT || p.isPathProbePacket:
-			case p.IsPathMTUProbePacket:
-				h.blackHole.ProbeAcked(p.PacketNumber, p.Length)
-			default:
+			if p.EncryptionLevel == protocol.Encryption1RTT && !p.isPathProbePacket {
 				h.blackHole.Acked(p.PacketNumber, p.Length)
 			}
 		}
@@ -1071,7 +1066,7 @@ func (h *sentPacketHandler) detectLostPackets(now monotime.Time, encLevel protoc
 				h.lostPackets.Add(pn, p.SendTime)
 			}
 			if encLevel == protocol.Encryption1RTT && !p.IsPathMTUProbePacket && !p.isPathProbePacket {
-				last := h.blackHole.burstLatest
+				last := h.blackHole.burst.pn
 				h.blackHole.Lost(pn, p.Length, pn == last+1 || h.hist.Difference(pn, last) == 1)
 			}
 			h.hist.DeclareLost(pn)
@@ -1402,7 +1397,7 @@ func (h *sentPacketHandler) MigratedPath(now monotime.Time, initialMaxDatagramSi
 	for pn := range h.hist.PathProbes() {
 		h.hist.RemovePathProbe(pn)
 	}
-	h.blackHole = newMTUBlackHole()
+	h.blackHole = mtuBlackHole{}
 	h.nothingUnacked()
 	h.newCongestionController(initialMaxDatagramSize)
 	h.qlogRecoveryParametersSet(true)
