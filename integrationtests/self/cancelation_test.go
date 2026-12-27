@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nfltr/quic-go"
@@ -185,17 +186,31 @@ func testStreamCancellation(
 	readFunc func(str *quic.ReceiveStream) error,
 	writeFunc func(str *quic.SendStream) error,
 ) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) { testStreamCancellationInBubble(t, readFunc, writeFunc) })
+}
+
+func testStreamCancellationInBubble(
+	t *testing.T,
+	readFunc func(str *quic.ReceiveStream) error,
+	writeFunc func(str *quic.SendStream) error,
+) {
 	const numStreams = 80
 
-	server, err := quic.Listen(newUDPConnLocalhost(t), getTLSConfig(), getQuicConfig(nil))
+	clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
+	defer closeFn(t)
+
+	tr := &quic.Transport{Conn: serverPacketConn}
+	defer tr.Close()
+	server, err := tr.Listen(getTLSConfig(), getQuicConfig(nil))
 	require.NoError(t, err)
 	defer server.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), scaleDuration(2*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	conn, err := quic.Dial(
 		ctx,
-		newUDPConnLocalhost(t),
+		clientPacketConn,
 		server.Addr(),
 		getTLSClientConfig(),
 		getQuicConfig(&quic.Config{MaxIncomingUniStreams: numStreams / 2}),
@@ -323,9 +338,18 @@ func testStreamCancellation(
 }
 
 func TestCancelAcceptStream(t *testing.T) {
+	synctest.Test(t, testCancelAcceptStream)
+}
+
+func testCancelAcceptStream(t *testing.T) {
 	const numStreams = 30
 
-	server, err := quic.Listen(newUDPConnLocalhost(t), getTLSConfig(), getQuicConfig(nil))
+	clientPacketConn, serverPacketConn, closeFn := newSimnetLink(t, 10*time.Millisecond)
+	defer closeFn(t)
+
+	tr := &quic.Transport{Conn: serverPacketConn}
+	defer tr.Close()
+	server, err := tr.Listen(getTLSConfig(), getQuicConfig(nil))
 	require.NoError(t, err)
 	defer server.Close()
 
@@ -333,7 +357,7 @@ func TestCancelAcceptStream(t *testing.T) {
 	defer cancel()
 	conn, err := quic.Dial(
 		ctx,
-		newUDPConnLocalhost(t),
+		clientPacketConn,
 		server.Addr(),
 		getTLSClientConfig(),
 		getQuicConfig(&quic.Config{MaxIncomingUniStreams: numStreams / 3}),
@@ -347,8 +371,7 @@ func TestCancelAcceptStream(t *testing.T) {
 
 	serverErrChan := make(chan error, 1)
 	go func() {
-		defer close(serverErrChan)
-		ctx, cancel := context.WithTimeout(context.Background(), scaleDuration(2*time.Second))
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
@@ -365,6 +388,7 @@ func TestCancelAcceptStream(t *testing.T) {
 			}
 			str.Close()
 		}
+		serverErrChan <- nil
 	}()
 
 	var numToAccept int
@@ -390,6 +414,7 @@ func TestCancelAcceptStream(t *testing.T) {
 				return
 			}
 			go func() {
+				defer wg.Done()
 				data, err := io.ReadAll(str)
 				if err != nil {
 					t.Errorf("ReadAll failed: %v", err)
@@ -397,12 +422,12 @@ func TestCancelAcceptStream(t *testing.T) {
 				}
 				if !bytes.Equal(data, PRData) {
 					t.Errorf("received data mismatch")
-					return
 				}
-				wg.Done()
 			}()
 		}()
 	}
+	// The server sends every stream, or says why not: then some never come.
+	require.NoError(t, <-serverErrChan)
 	wg.Wait()
 
 	count := counter.Load()
@@ -410,7 +435,6 @@ func TestCancelAcceptStream(t *testing.T) {
 	require.Greater(t, count, int32(numStreams/4))
 	require.NoError(t, conn.CloseWithError(0, ""))
 	require.NoError(t, server.Close())
-	require.NoError(t, <-serverErrChan)
 }
 
 func TestCancelOpenStreamSync(t *testing.T) {
