@@ -263,6 +263,7 @@ func TestSendQueueNoBufferSpace(t *testing.T) {
 				q.Send(getPacketWithContents([]byte("foo")), 10, protocol.ECNCE)
 				q.Send(getPacketWithContents([]byte("bar")), 10, protocol.ECNCE)
 				time.Sleep(time.Second)
+				synctest.Wait()
 				require.True(t, sent, "the packet after it is sent")
 				require.Equal(t, tc.writes, writes)
 				q.Close()
