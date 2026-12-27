@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"sync/atomic"
+	"time"
 
 	"github.com/nfltr/quic-go/internal/protocol"
 )
@@ -109,7 +110,7 @@ func (h *sendQueue) Run() error {
 			// make sure that all queued packets are actually sent out
 			shouldClose = true
 		case e := <-h.queue:
-			if err := h.conn.Write(e.buf.Data, e.gsoSize, e.ecn); err != nil {
+			if err := h.writeWaiting(e); err != nil {
 				// This additional check enables:
 				// 1. Checking for "datagram too large" message from the kernel, as such,
 				// 2. Path MTU discovery,and
@@ -147,4 +148,28 @@ func isSendPathErr(err error) bool {
 		}
 	}
 	return false
+}
+
+// noBufferTries is how many times, a millisecond apart, a packet is sent
+// again to a full interface queue (0.15 s was the longest seen full, with a
+// flood over Wi-Fi).
+const noBufferTries = 200
+
+// writeWaiting (nfltr fork) is conn.Write that waits while the interface's
+// queue is full: macOS and iOS do not block such a send, they refuse it
+// (ENOBUFS), as a burst over Wi-Fi meets every few seconds. The queue behind
+// it fills meanwhile, which holds the connection back. A queue that stays
+// full loses the packet, as a queue in the network would. As an error it
+// ended the connection, without a word to the peer.
+func (h *sendQueue) writeWaiting(e queueEntry) error {
+	for try := 0; ; try++ {
+		err := h.conn.Write(e.buf.Data, e.gsoSize, e.ecn)
+		if !errors.Is(err, noBufferErr) {
+			return err
+		}
+		if try == noBufferTries {
+			return nil
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

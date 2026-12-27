@@ -235,6 +235,43 @@ func TestSendQueueWriteErrorPathGone(t *testing.T) {
 	}
 }
 
+// TestSendQueueNoBufferSpace: a full interface queue (ENOBUFS: a burst over
+// Wi-Fi on macOS and iOS) holds the packet back until there is room, and a
+// queue that stays full loses it; neither ends the connection.
+func TestSendQueueNoBufferSpace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		full   int // how many sends find the queue full
+		writes int // of the first packet
+	}{{"room after a moment", 150, 151}, {"no room", 1 << 30, noBufferTries + 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := NewMockSendConn(gomock.NewController(t))
+				q := newSendQueue(c)
+				full, writes := tc.full, 0
+				c.EXPECT().Write([]byte("foo"), gomock.Any(), gomock.Any()).DoAndReturn(func([]byte, uint16, protocol.ECN) error {
+					writes++
+					if full--; full >= 0 {
+						return &net.OpError{Op: "write", Err: os.NewSyscallError("sendmsg", noBufferErr)}
+					}
+					return nil
+				}).AnyTimes()
+				sent := false
+				c.EXPECT().Write([]byte("bar"), gomock.Any(), gomock.Any()).Do(func([]byte, uint16, protocol.ECN) error { sent = true; return nil })
+				done := make(chan error, 1)
+				go func() { done <- q.Run() }()
+				q.Send(getPacketWithContents([]byte("foo")), 10, protocol.ECNCE)
+				q.Send(getPacketWithContents([]byte("bar")), 10, protocol.ECNCE)
+				time.Sleep(time.Second)
+				require.True(t, sent, "the packet after it is sent")
+				require.Equal(t, tc.writes, writes)
+				q.Close()
+				require.NoError(t, <-done)
+			})
+		})
+	}
+}
+
 func TestSendQueueSendProbe(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	c := NewMockSendConn(mockCtrl)
