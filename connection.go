@@ -177,6 +177,7 @@ type Conn struct {
 	sendingScheduled     chan struct{}
 	receivedPacketMx     sync.Mutex
 	receivedPackets      ringbuffer.RingBuffer[receivedPacket]
+	lastReceiveBurst     monotime.Time // receive time of the last packet queued during a burst
 
 	// closeChan is used to notify the run loop that it should terminate
 	closeChan chan struct{}
@@ -1136,6 +1137,32 @@ func (c *Conn) handleAckFrequencyFrame(f *wire.AckFrequencyFrame) error {
 
 const maxPacketsToProcess = 32
 
+// After a burst (more than maxIdleQueueCap queued packets), the queue keeps its storage for burstStorageRetention,
+// since a fast transfer can fill and drain it many times per second.
+// It is released when popping a packet received later than that, so that a single burst doesn't increase
+// the connection's memory consumption for its entire lifetime.
+const (
+	maxIdleQueueCap       = 256
+	burstStorageRetention = 10 * time.Second
+)
+
+// pushReceivedPacket must be called with receivedPacketMx held.
+func (c *Conn) pushReceivedPacket(p receivedPacket) {
+	c.receivedPackets.PushBack(p)
+	if c.receivedPackets.Len() > maxIdleQueueCap {
+		c.lastReceiveBurst = p.rcvTime
+	}
+}
+
+// popReceivedPacket must be called with receivedPacketMx held.
+func (c *Conn) popReceivedPacket() receivedPacket {
+	p := c.receivedPackets.PopFront()
+	if p.rcvTime.Sub(c.lastReceiveBurst) >= burstStorageRetention {
+		c.receivedPackets.Trim(maxIdleQueueCap)
+	}
+	return p
+}
+
 func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
 	// Process packets from the receivedPackets queue.
 	// Limit the number of packets to process to maxPacketsToProcess,
@@ -1149,7 +1176,7 @@ func (c *Conn) handlePackets() (wasProcessed bool, _ error) {
 
 	var hasMorePackets bool
 	for range maxPacketsToProcess {
-		p := c.receivedPackets.PopFront()
+		p := c.popReceivedPacket()
 		c.receivedPacketMx.Unlock()
 
 		var datagramPayloadChecksum qlog.DatagramPayloadChecksum
@@ -2122,7 +2149,7 @@ func (c *Conn) handlePacket(p receivedPacket) {
 		c.receivedPacketMx.Unlock()
 		return
 	}
-	c.receivedPackets.PushBack(p)
+	c.pushReceivedPacket(p)
 	c.receivedPacketMx.Unlock()
 
 	select {

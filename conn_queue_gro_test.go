@@ -3,7 +3,10 @@ package quic
 import (
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/nfltr/quic-go/integrationtests/tools/israce"
+	"github.com/nfltr/quic-go/internal/monotime"
 	"github.com/nfltr/quic-go/internal/protocol"
 	"github.com/nfltr/quic-go/qlog"
 	"github.com/nfltr/quic-go/testutils/events"
@@ -31,4 +34,29 @@ func TestConnectionQueueHoldsGROReads(t *testing.T) {
 		require.Empty(t, eventRecorder.Events(qlog.PacketDropped{}))
 		require.Equal(t, groReads, tc.conn.receivedPackets.Len())
 	})
+}
+
+func TestConnectionQueueStorage(t *testing.T) {
+	if israce.Enabled {
+		t.Skip("the race detector allocates")
+	}
+	var c Conn
+	now := monotime.Now()
+	pushAndDrain := func(n int) {
+		for range n {
+			c.pushReceivedPacket(receivedPacket{rcvTime: now})
+		}
+		for !c.receivedPackets.Empty() {
+			c.popReceivedPacket()
+		}
+	}
+	allocs := func(interval time.Duration) float64 {
+		return testing.AllocsPerRun(10, func() {
+			now = now.Add(interval)
+			pushAndDrain(1)
+			pushAndDrain(maxIdleQueueCap + 1)
+		})
+	}
+	require.Zero(t, allocs(burstStorageRetention-1))
+	require.NotZero(t, allocs(burstStorageRetention))
 }
