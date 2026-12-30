@@ -138,6 +138,7 @@ type Conn struct {
 
 	conn      sendConn
 	sendQueue sender
+	gsoLoss   gsoLoss
 
 	// lazily initialzed: most connections never migrate
 	pathManager         *pathManager
@@ -2267,6 +2268,7 @@ func (c *Conn) handleAckFrame(frame *wire.AckFrame, encLevel protocol.Encryption
 	if !acked1RTTPacket {
 		return nil
 	}
+	c.gsoLoss.acked(frame)
 	// On the client side: If the packet acknowledged a 1-RTT packet, this confirms the handshake.
 	// This is only possible if the ACK was sent in a 1-RTT packet.
 	// This is an optimization over simply waiting for a HANDSHAKE_DONE frame, see section 4.1.2 of RFC 9001.
@@ -2696,7 +2698,7 @@ func (c *Conn) sendPackets(now monotime.Time) error {
 		return nil
 	}
 
-	if c.conn.capabilities().GSO {
+	if c.conn.capabilities().GSO && !c.gsoLoss.off {
 		return c.sendPacketsWithGSO(now)
 	}
 	return c.sendPacketsWithoutGSO(now)
@@ -2745,6 +2747,7 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 	maxSize := c.maxPacketSize()
 
 	ecn := c.sentPacketHandler.ECNMode(true)
+	var first protocol.PacketNumber // in buf
 	for {
 		var dontSendMore bool
 		size, err := c.appendOneShortHeaderPacket(buf, maxSize, ecn, now)
@@ -2757,6 +2760,8 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 				return nil
 			}
 			dontSendMore = true
+		} else if buf.Len() == size {
+			first = c.gsoLoss.sent
 		}
 
 		if !dontSendMore {
@@ -2781,6 +2786,7 @@ func (c *Conn) sendPacketsWithGSO(now monotime.Time) error {
 			continue
 		}
 
+		c.gsoLoss.sentBuffer(first)
 		c.sendQueue.Send(buf, uint16(maxSize), ecn)
 
 		if dontSendMore {
@@ -2921,6 +2927,7 @@ func (c *Conn) appendOneShortHeaderPacket(buf *packetBuffer, maxSize protocol.By
 	size := buf.Len() - startLen
 	c.logShortHeaderPacket(p, ecn, size)
 	c.registerPackedShortHeaderPacket(p, ecn, now)
+	c.gsoLoss.sent = p.PacketNumber
 	return size, nil
 }
 
@@ -2995,6 +3002,7 @@ func (c *Conn) sendPackedCoalescedPacket(packet *coalescedPacket, ecn protocol.E
 		}
 	}
 	if p := packet.shortHdrPacket; p != nil {
+		c.gsoLoss.sentAlone(p.PacketNumber)
 		if c.firstAckElicitingPacketAfterIdleSentTime.IsZero() && p.IsAckEliciting() {
 			c.firstAckElicitingPacketAfterIdleSentTime = now
 			c.setIdleStart()

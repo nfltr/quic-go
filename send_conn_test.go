@@ -71,6 +71,18 @@ func TestSendConnDetectGSOFailure(t *testing.T) {
 	require.False(t, c.capabilities().GSO)
 }
 
+// A single packet that meets a batch's error is not split: the error stands.
+func TestSendConnSinglePacketGSOError(t *testing.T) {
+	remoteAddr := &net.UDPAddr{IP: net.IPv4(192, 168, 100, 200), Port: 1337}
+	rawConn := NewMockRawConn(gomock.NewController(t))
+	rawConn.EXPECT().LocalAddr()
+	rawConn.EXPECT().capabilities().Return(connCapabilities{GSO: true}).AnyTimes()
+	c := newSendConn(rawConn, remoteAddr, packetInfo{}, utils.DefaultLogger)
+	rawConn.EXPECT().WritePacket([]byte("foobar"), remoteAddr, gomock.Any(), uint16(0), protocol.ECNCE).Return(0, errGSO)
+	require.ErrorIs(t, c.Write([]byte("foobar"), 0, protocol.ECNCE), errGSO)
+	require.True(t, c.capabilities().GSO)
+}
+
 func TestSendConnSendmsgFailures(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("only Linux exhibits this bug, we don't need to work around it on other platforms")

@@ -74,6 +74,7 @@ func TestForcingSendBufferSize(t *testing.T) {
 
 func TestGSOError(t *testing.T) {
 	require.True(t, isGSOError(errGSO))
+	require.True(t, isGSOError(&os.SyscallError{Err: unix.EINVAL}))
 	require.False(t, isGSOError(nil))
 	require.False(t, isGSOError(errors.New("test")))
 }
