@@ -17,7 +17,9 @@
 > host changing networks) or a local firewall drops it (EPERM, once the
 > socket has sent its first packet) is a lost packet, not a closed
 > connection, so the connection migrates or resumes once the path is
-> back; only ack-eliciting packets are paced (RFC 9002 7.7), so a receiver
+> back; on macOS and iOS `DialAddr`'s socket (`ListenUDP`) never shares
+> its port with another program's IPv4 socket, which would get the answers;
+> only ack-eliciting packets are paced (RFC 9002 7.7), so a receiver
 > that ACKs every packet of a reordering path still sends its
 > MAX_STREAM_DATA. Three additions: `Config.CongestionControl` selects
 > BBR (v1, Chromium QUICHE's BbrSender as ported by Hysteria, MIT,
