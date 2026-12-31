@@ -6,8 +6,7 @@
 
 > **This is nfltr's fork** (module `github.com/nfltr/quic-go`), for
 > `github.com/nfltr/link/peerlink/quiclink`. Branch `nfltr` is upstream
-> `4b404ee15e68` plus fixes, each its own commit with its test, to be
-> offered upstream: the send stream's reliable size is fixed once its
+> `4b404ee15e68` plus fixes, each its own commit with its test: the send stream's reliable size is fixed once its
 > write side is reset, so aborting a stream after the peer's STOP_SENDING
 > no longer panics (`numOutStandingFrames negative`); HyStart leaves slow
 > start only while the sender is congestion window limited; a late ACK
@@ -112,6 +111,21 @@ Fixes taken from later upstream commits, each with its test:
 - `eb5c8394`: a stream that arrived whole is read to its end although the connection closed.
 - `6dfb89eb` (one datagram per packet, as before): control frames and retransmissions go before datagrams.
 - `e77e8b7a` (smaller version): a packet leaves room for the largest stream reset frame, 33 bytes.
+- `8754e958`: a server's Retry with a very long token no longer panics the client (a packet over the buffer's size).
+- `38cdc632`: a Version Negotiation packet that does not echo our connection ID, or comes after a Retry, no longer ends the dial.
+- `d7df6395`, `785de96f`: ECN test packets lost to a probe timeout, or carrying only an ACK, count as lost, so a path that drops marked packets is noticed and ECN turned off.
+- `9a267db0`: the last ECN test packet counts as marked.
+- `7dfdd075`, `45ee4506`: ECN is tested again after a migration, on the new path.
+- `a55c66de`: no packet is ECN-marked before the handshake is confirmed.
+- `4190df37`: an acknowledged path probe, never marked, no longer fails the ECN test.
+- `32e814fe`: a CONNECTION_CLOSE with a huge reason length no longer panics a 32-bit program.
+- `a02d4514`: a stream closed, then reset with a reliable size, sends no FIN at the wrong final size.
+- `d87f153c`: the first connection ID is replaced too when the peer retires it.
+- `4cb75a63`: a stream reset just before the connection ends reports the reset, not the connection's end.
+- `46be075b`, `42f21930`: the probe timeout and the loss timer do not fire early when a path probe times out.
+- `153943da`: the short rest of a split STREAM frame does not hold a packet-size buffer.
+- `3e3b7ac9` (smaller version): the queue of received packets gives its memory back 10 s after a burst.
+- `20b2c26e`: packets buffered until their keys arrive are acknowledged at once.
 
 Every published advisory of quic-go up to now is fixed here. A rebase that
 loses one of the fixes fails the test beside it (`go test ./...` without the
