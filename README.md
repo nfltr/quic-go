@@ -112,7 +112,7 @@ Fixes taken from later upstream commits, each with its test:
 - `6dfb89eb` (one datagram per packet, as before): control frames and retransmissions go before datagrams.
 - `e77e8b7a` (smaller version): a packet leaves room for the largest stream reset frame, 33 bytes.
 - `8754e958`: a server's Retry with a very long token no longer panics the client (a packet over the buffer's size).
-- `38cdc632`: a Version Negotiation packet that does not echo our connection ID, or comes after a Retry, no longer ends the dial.
+- `a1c1220f`, `38cdc632`: a Version Negotiation packet that does not echo our connection ID, or comes after a Retry, no longer ends the dial.
 - `d7df6395`, `785de96f`: ECN test packets lost to a probe timeout, or carrying only an ACK, count as lost, so a path that drops marked packets is noticed and ECN turned off.
 - `9a267db0`: the last ECN test packet counts as marked.
 - `7dfdd075`, `45ee4506`: ECN is tested again after a migration, on the new path.
