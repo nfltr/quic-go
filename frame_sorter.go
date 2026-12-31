@@ -178,6 +178,12 @@ func (s *frameSorter) push(data []byte, offset protocol.ByteCount, doneCb func()
 }
 
 func (s *frameSorter) findStartGap(offset protocol.ByteCount) (*list.Element[byteInterval], bool) {
+	// New data goes into the last gap, which has no end: behind the many gaps
+	// a lossy path leaves, the walk from the front was an eighth of a
+	// receiver's CPU time.
+	if last := s.gaps.Back(); last != nil && offset >= last.Value.Start && offset <= last.Value.End {
+		return last, true
+	}
 	for gap := s.gaps.Front(); gap != nil; gap = gap.Next() {
 		if offset >= gap.Value.Start && offset <= gap.Value.End {
 			return gap, true
