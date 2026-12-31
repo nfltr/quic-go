@@ -113,6 +113,21 @@ Fixes taken from later upstream commits, each with its test:
 - `6dfb89eb` (one datagram per packet, as before): control frames and retransmissions go before datagrams.
 - `e77e8b7a` (smaller version): a packet leaves room for the largest stream reset frame, 33 bytes.
 
+Every published advisory of quic-go up to now is fixed here. A rebase that
+loses one of the fixes fails the test beside it (`go test ./...` without the
+integration tests, this fork's CI):
+
+| Advisory | Fault | Fix | Test |
+|---|---|---|---|
+| CVE-2023-46239 | an ACK behind the CRYPTO frame that completes the handshake: panic | `aab4d4e4` | `TestConnectionHandshakeServer` |
+| CVE-2023-49295 | PATH_RESPONSE frames queued without limit, and sent again | `574dc84c`, `ff6d575e` | `TestFramerDetectsFramePathResponseDoS`, `TestPackPathChallengeAndPathResponse` |
+| CVE-2024-22189 | RETIRE_CONNECTION_ID frames queued without limit | `4a99b816`, `4e234b97` | `TestFramerDetectsFrameDoS`, `TestConnectionCloseOnTooManyControlFrames`, `TestConnIDManagerRetireConnectionIDFrames` |
+| CVE-2024-53259 | forged ICMP Packet Too Large ends a connection on Linux | `ca31dd35` | `TestDFIgnoresICMPPacketTooLarge` |
+| CVE-2025-29785 | a lost path probe with a PATH_RESPONSE: panic | `65d75f1f` | `TestPathManagerMultipleProbes` |
+| CVE-2025-59530 | a HANDSHAKE_DONE frame before the handshake: panic at the client | `ce7c9ea8` | `TestConnectionHandshakeClient` |
+| CVE-2025-64702 | HTTP/3 headers that grow when decompressed | `5b2d2129` | `TestHeaderFieldListTooLarge` |
+| CVE-2026-40898 | HTTP/3 trailers that do | `c56e8c79` | `TestHeaderFieldListTooLarge`, `TestResponseTrailerParsingValidation` |
+
 
 [![Documentation](https://img.shields.io/badge/docs-quic--go.net-red?style=flat)](https://quic-go.net/docs/)
 [![PkgGoDev](https://pkg.go.dev/badge/github.com/quic-go/quic-go)](https://pkg.go.dev/github.com/quic-go/quic-go)

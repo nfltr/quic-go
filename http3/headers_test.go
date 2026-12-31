@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 
 	ossfuzzseeds "github.com/quic-go/go-ossfuzz-seeds"
@@ -780,6 +781,43 @@ func TestResponseTrailerParsingValidation(t *testing.T) {
 				require.EqualError(t, err, tc.err)
 			}
 			require.NotErrorAs(t, err, new(*qpackError))
+		})
+	}
+}
+
+// A header section is limited by its size once decompressed, not on the wire: a
+// few bytes of QPACK can stand for a field of kilobytes (CVE-2025-64702). The
+// decoder is stopped at the limit, not read to its end.
+func TestHeaderFieldListTooLarge(t *testing.T) {
+	field := qpack.HeaderField{Name: "foo", Value: strings.Repeat("a", 1000)}
+	const sizeLimit = 10_000
+	for _, tc := range []struct {
+		name  string
+		parse func(qpack.DecodeFunc) error
+	}{
+		{name: "request", parse: func(f qpack.DecodeFunc) error {
+			_, err := requestFromHeaders(f, sizeLimit, nil)
+			return err
+		}},
+		{name: "response", parse: func(f qpack.DecodeFunc) error {
+			return updateResponseFromHeaders(&http.Response{}, f, sizeLimit, nil)
+		}},
+		{name: "trailer", parse: func(f qpack.DecodeFunc) error {
+			_, err := parseTrailers(f, sizeLimit, nil)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var decoded int
+			err := tc.parse(func() (qpack.HeaderField, error) {
+				if decoded == 100 {
+					return qpack.HeaderField{}, io.EOF
+				}
+				decoded++
+				return field, nil
+			})
+			require.ErrorIs(t, err, errHeaderTooLarge)
+			require.Equal(t, 10, decoded)
 		})
 	}
 }

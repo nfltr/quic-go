@@ -291,6 +291,39 @@ func TestConnectionClose(t *testing.T) {
 	})
 }
 
+// A peer that makes the connection queue control frames faster than it can send
+// them (NEW_CONNECTION_ID frames, whose RETIRE_CONNECTION_ID frames it never
+// acknowledges) loses the connection: the framer's limit alone drops frames and
+// goes on (CVE-2024-22189).
+func TestConnectionCloseOnTooManyControlFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mockCtrl := gomock.NewController(t)
+		tc := newServerTestConnection(t, mockCtrl, nil, false)
+		tc.connRunner.EXPECT().Remove(gomock.Any()).AnyTimes()
+		tc.connRunner.EXPECT().ReplaceWithClosed(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+		tc.packer.EXPECT().PackCoalescedPacket(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+		tc.packer.EXPECT().PackConnectionClose(gomock.Any(), gomock.Any(), protocol.Version1).Return(&coalescedPacket{buffer: getPacketBuffer()}, nil).MaxTimes(1)
+		tc.sendConn.EXPECT().Write(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+		for range maxControlFrames + 1 {
+			tc.conn.queueControlFrame(&wire.RetireConnectionIDFrame{SequenceNumber: 1})
+		}
+		errChan := make(chan error, 1)
+		go func() { errChan <- tc.conn.run() }()
+		synctest.Wait()
+		select {
+		case err := <-errChan:
+			var transportErr *qerr.TransportError
+			require.ErrorAs(t, err, &transportErr)
+			require.Equal(t, qerr.InternalError, transportErr.ErrorCode)
+		default:
+			tc.conn.destroy(nil)
+			<-errChan
+			t.Fatal("the connection goes on with a full control frame queue")
+		}
+	})
+}
+
 func testConnectionClose(t *testing.T, useApplicationClose bool, expectedErr error) {
 	synctest.Test(t, func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
