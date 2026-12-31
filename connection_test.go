@@ -1870,7 +1870,7 @@ func TestConnectionInitialPacketSizeFallback(t *testing.T) {
 			require.Equal(t, uint32(estimateMaxPayloadSize(protocol.MinInitialPacketSize)), tc.conn.maxPayloadSizeEstimate.Load())
 			require.Zero(t, tc.conn.config.InitialPacketSize)
 
-			tc.conn.peerParams = &wire.TransportParameters{MaxUDPPayloadSize: 1300, ActiveConnectionIDLimit: 2}
+			tc.conn.peerParams.Store(&wire.TransportParameters{MaxUDPPayloadSize: 1300, ActiveConnectionIDLimit: 2})
 			tc.conn.applyTransportParameters()
 			require.Equal(t, protocol.ByteCount(protocol.MinInitialPacketSize), tc.conn.maxPacketSize())
 
@@ -3846,7 +3846,7 @@ func TestConnectionAckFrequencyOfASteadyPath(t *testing.T) {
 				&Config{AckFrequency: &AckFrequency{AckElicitingThreshold: 9, ReorderingThreshold: 10, SteadyThreshold: tc.configured}},
 				false, connectionOptSentPacketHandler(sph), connectionOptRTT(20*time.Millisecond)).conn
 			minAckDelay := time.Millisecond
-			conn.peerParams = &wire.TransportParameters{MinAckDelay: &minAckDelay, MaxAckDelay: 25 * time.Millisecond}
+			conn.peerParams.Store(&wire.TransportParameters{MinAckDelay: &minAckDelay, MaxAckDelay: 25 * time.Millisecond})
 			var steady bool
 			sph.EXPECT().PacketThresholdDisabled().Return(false).AnyTimes()
 			sph.EXPECT().SetPacketThreshold(protocol.PacketNumber(10)).AnyTimes()
